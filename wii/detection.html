@@ -116,8 +116,8 @@ h2 { padding-bottom:2px; border-bottom:2px solid var(--sun); display:inline-bloc
 <p class="intro">Pick a run to see how each sublevel's seed was read from the falling title letters, how sure the reading is, and the pictures behind it.</p>
 <div class="tablewrap"><table>
 <thead><tr><th class="num">Rank</th><th class="sticky">Runner</th><th>Time</th><th class="num">Seeds read</th><th>Date</th></tr></thead>
-<tbody><tr><td class="num">1</td><td class="sticky"><a href="01_Sbudiver_y8w1qrny/report.html"><b>Sbudiver</b></a></td><td>1:38:29</td><td class="num">53 of 54</td><td>2024-02-29</td></tr><tr><td class="num">2</td><td class="sticky"><a href="02_kobachi_mrx9wd8m/report.html"><b>kobachi</b></a></td><td>1:38:52</td><td class="num">55 of 55</td><td>2024-08-04</td></tr><tr><td class="num">3</td><td class="sticky"><a href="03_mercysnow_z0kkgnjm/report.html"><b>mercysnow</b></a></td><td>1:38:59</td><td class="num weak">38 of 45</td><td>2026-01-26</td></tr><tr><td class="num">4</td><td class="sticky"><a href="04_JHawk4_mk1kknxy/report.html"><b>JHawk4</b></a></td><td>1:42:55</td><td class="num">55 of 55</td><td>2024-08-30</td></tr></tbody></table></div>
-<p class="muted">Missing a run, or want one added? Share its video or speedrun.com link in the <a href="../suggest.html">suggestion box</a>.</p>
+<tbody><tr><td class="num">1</td><td class="sticky"><a href="01_Sbudiver_y8w1qrny/report.html"><b>Sbudiver</b></a></td><td>1:38:29</td><td class="num">53 of 54</td><td>2024-02-29</td></tr><tr><td class="num">former WR</td><td class="sticky"><a href="wr22_Sbudiver_m70v2p0y/report.html"><b>Sbudiver</b></a></td><td>1:38:33</td><td class="num">48 of 53</td><td>2023-08-11</td></tr><tr><td class="num">2</td><td class="sticky"><a href="02_kobachi_mrx9wd8m/report.html"><b>kobachi</b></a></td><td>1:38:52</td><td class="num">55 of 55</td><td>2024-08-04</td></tr><tr><td class="num">3</td><td class="sticky"><a href="03_mercysnow_z0kkgnjm/report.html"><b>mercysnow</b></a></td><td>1:38:59</td><td class="num weak">38 of 45</td><td>2026-01-26</td></tr><tr><td class="num">4</td><td class="sticky"><a href="04_JHawk4_mk1kknxy/report.html"><b>JHawk4</b></a></td><td>1:42:55</td><td class="num">55 of 55</td><td>2024-08-30</td></tr></tbody></table></div>
+<p class="muted">Missing a run, or want one added? Share its video or speedrun.com link in the <a class="suggest-link" href="../suggest.html">suggestion box</a>.</p>
 </main>
 <script>
 (() => {
@@ -168,7 +168,9 @@ h2 { padding-bottom:2px; border-bottom:2px solid var(--sun); display:inline-bloc
 </script>
 
 <footer class="site-footer">Layouts, pictures, treasures and the judge from <a href="https://jhawk4.github.io/CaveGen3/">CaveGen3</a>; runs from <a href="https://www.speedrun.com/pikmin2">speedrun.com</a>. Source: <a href="https://github.com/JHawk4/pikmin2-layout-ledger">github.com/JHawk4/pikmin2-layout-ledger</a>.</footer><script>
-for (const a of document.querySelectorAll('a.nav-suggest')) a.addEventListener('click', () => {
-  const p = location.pathname.split('/').filter(Boolean); const here = p.slice(-2).join('/');
-  const u = new URL(a.href); u.searchParams.set('from', here); a.href = u.toString(); });
+for (const a of document.querySelectorAll('a.nav-suggest, a.suggest-link')) a.addEventListener('click', () => {
+  // the page's path from the site root (where suggest.html is), e.g. "accuracy.html" or "at/index.html"
+  const u = new URL(a.href), base = new URL('.', u).pathname, path = location.pathname;
+  const here = (path.startsWith(base) ? path.slice(base.length) : path.split('/').pop()) || 'index.html';
+  u.searchParams.set('from', here); a.href = u.toString(); });
 </script></body></html>

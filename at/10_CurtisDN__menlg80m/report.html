@@ -1523,7 +1523,9 @@ h2 { padding-bottom:2px; border-bottom:2px solid var(--sun); display:inline-bloc
   </div>
 </section>
 </main><footer class="site-footer">Layouts, pictures, treasures and the judge from <a href="https://jhawk4.github.io/CaveGen3/">CaveGen3</a>; runs from <a href="https://www.speedrun.com/pikmin2">speedrun.com</a>. Source: <a href="https://github.com/JHawk4/pikmin2-layout-ledger">github.com/JHawk4/pikmin2-layout-ledger</a>.</footer><script>
-for (const a of document.querySelectorAll('a.nav-suggest')) a.addEventListener('click', () => {
-  const p = location.pathname.split('/').filter(Boolean); const here = p.slice(-2).join('/');
-  const u = new URL(a.href); u.searchParams.set('from', here); a.href = u.toString(); });
+for (const a of document.querySelectorAll('a.nav-suggest, a.suggest-link')) a.addEventListener('click', () => {
+  // the page's path from the site root (where suggest.html is), e.g. "accuracy.html" or "at/index.html"
+  const u = new URL(a.href), base = new URL('.', u).pathname, path = location.pathname;
+  const here = (path.startsWith(base) ? path.slice(base.length) : path.split('/').pop()) || 'index.html';
+  u.searchParams.set('from', here); a.href = u.toString(); });
 </script></body></html>

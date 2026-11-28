@@ -125,7 +125,7 @@ is its luck (negative = faster), and the share of random layouts it beats is its
 <li><b>Runner</b>: the real time from the video, with pokos counted (2 pokos = 1 s), minus what the judge says the
 layout was worth. What is left is the runner's own doing.</li>
 </ul>
-<p>Across 1,324 sublevel plays on this site, one second the judge predicts is worth 0.96 real seconds (1 would be perfect), and its estimates correlate 0.70 with the real times. See <a href="accuracy.html">Judge accuracy</a> for the checks.</p>
+<p>Across 1,414 sublevel plays on this site, one second the judge predicts is worth 0.95 real seconds (1 would be perfect), and its estimates correlate 0.69 with the real times. See <a href="accuracy.html">Judge accuracy</a> for the checks.</p>
 
 <details><summary>What goes into the estimate</summary>
 <ul>
@@ -149,7 +149,7 @@ choices, leaning heavily on the fast ones, because runners don't always make the
 best (about 80% of the weight) the run pages name the treasure it expects to be skipped.</p>
 <p><b>Optional treasures are assumed left behind.</b> Six treasures that runners almost never collect get no time
 and no pokos in the estimate: the chess pieces on FC 6, the locket, the gum tape on SCx 1, the leaf on CoS 1 and
-the queen on SH 6. On FC 6, 4 of 29 runs here took a chess piece. When a runner does take one, its pokos still
+the queen on SH 6. On FC 6, 4 of 31 runs here took a chess piece. When a runner does take one, its pokos still
 count in the runner's number (2 pokos = 1 s), so the detour is judged on whether it paid for itself. About 15
 low-value treasures are ignored altogether.</p>
 </details>
@@ -233,7 +233,9 @@ different layout of the same sublevel, does the time move as the judge says?</p>
 </script>
 
 <footer class="site-footer">Layouts, pictures, treasures and the judge from <a href="https://jhawk4.github.io/CaveGen3/">CaveGen3</a>; runs from <a href="https://www.speedrun.com/pikmin2">speedrun.com</a>. Source: <a href="https://github.com/JHawk4/pikmin2-layout-ledger">github.com/JHawk4/pikmin2-layout-ledger</a>.</footer><script>
-for (const a of document.querySelectorAll('a.nav-suggest')) a.addEventListener('click', () => {
-  const p = location.pathname.split('/').filter(Boolean); const here = p.slice(-2).join('/');
-  const u = new URL(a.href); u.searchParams.set('from', here); a.href = u.toString(); });
+for (const a of document.querySelectorAll('a.nav-suggest, a.suggest-link')) a.addEventListener('click', () => {
+  // the page's path from the site root (where suggest.html is), e.g. "accuracy.html" or "at/index.html"
+  const u = new URL(a.href), base = new URL('.', u).pathname, path = location.pathname;
+  const here = (path.startsWith(base) ? path.slice(base.length) : path.split('/').pop()) || 'index.html';
+  u.searchParams.set('from', here); a.href = u.toString(); });
 </script></body></html>

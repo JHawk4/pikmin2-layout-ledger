@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>jpep 1:34:48 · seed detection</title>
+<style>
+:root { --bg:#f6f6f4; --fg:#1d1d1b; --muted:#6b6b66; --card:#fff; --line:#deded8; --hi:#1f7a3a; --mid:#a86b00; --lo:#b42318; }
+@media (prefers-color-scheme: dark) { :root { --bg:#161614; --fg:#ececea; --muted:#9a9a94; --card:#20201e; --line:#33332f; --hi:#5cc27a; --mid:#e0a63a; --lo:#f0786d; } }
+* { box-sizing:border-box; }
+body { background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,sans-serif; margin:0; padding:24px 16px; }
+main { max-width:1240px; margin:0 auto; }
+h1 { font-size:22px; margin:0 0 4px; } .meta { color:var(--muted); margin-bottom:14px; }
+.help { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 16px; margin-bottom:18px; }
+.help summary { cursor:pointer; font-weight:600; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; margin-bottom:14px; }
+.card header { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; } .card h2 { margin:0; font-size:18px; }
+.why { color:var(--muted); font-size:13px; }
+.conf { font-size:12px; text-transform:uppercase; letter-spacing:.05em; font-weight:600; }
+.high .conf { color:var(--hi); } .medium .conf { color:var(--mid); } .low .conf, .none .conf { color:var(--lo); }
+dl { display:grid; grid-template-columns:max-content 1fr; gap:2px 14px; margin:10px 0; } dt { color:var(--muted); } dd { margin:0; }
+.imgs { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-start; }
+figure { margin:0; } figure img { display:block; width:auto; max-width:100%; height:auto; max-height:320px; object-fit:contain; border-radius:4px; border:1px solid var(--line); }
+figure.wide { flex-basis:100%; } figure.wide img { max-height:none; width:100%; height:auto; }
+figcaption { color:var(--muted); font-size:12px; margin-top:3px; max-width:480px; }
+.why { margin:6px 0 0; } .card { scroll-margin-top:12px; }
+.filter { display:flex; gap:6px; align-items:center; font-size:14px; margin:0 0 12px; }
+body.only-unsure .card.high { display:none; }
+code { font-size:14px; } a { color:inherit; }
+.chips { display:flex; flex-wrap:wrap; gap:4px; margin:0 0 6px; }
+.chip { font-size:12px; font-weight:600; text-decoration:none; padding:1px 7px; border-radius:999px; border:1px solid var(--line);
+  background:var(--card); white-space:nowrap; }
+.chip.high { border-color:var(--hi); color:var(--hi); } .chip.medium { border-color:var(--mid); color:var(--mid); border-style:dashed; }
+.chip.low, .chip.none { border-color:var(--lo); color:var(--lo); border-style:dashed; background:transparent; }
+.legend-chips { font-size:12px; color:var(--muted); margin:0 0 14px; } .legend-chips .chip { margin-left:6px; }
+
+:root, :root[data-theme="light"] {
+  --bg:#e4eed2; --bg-2:#d3e4b8; --fg:#1d2418; --muted:#5f6b58; --card:#ffffff; --line:#d5dccb; --field:#f7faf1;
+  --leaf:#4b9a3c; --leaf-2:#3c8531; --leaf-dark:#2c6a24; --accent:#3c8531; --sun:#f2a01c;
+  --good:#2c6a24; --mid:#8a6a1f; --bad:#b3261e; --goodbg:#e3f1dc; --midbg:#f6ecd6; --badbg:#f8e1df; --bar:#c9d3bd;
+  --radius:14px; --shadow:0 1px 2px rgba(44,106,36,.12), 0 2px 10px rgba(44,106,36,.08); color-scheme:light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg:#141c10; --bg-2:#0d130a; --fg:#e6ece0; --muted:#a3ae98; --card:#1d2619; --line:#34442c; --field:#161e12;
+  --leaf-dark:#a6dc8f; --accent:#8fd37a; --good:#8fd37a; --mid:#e0b45a; --bad:#f2b8b5;
+  --goodbg:#1e3319; --midbg:#352d19; --badbg:#3b2120; --bar:#3a4a32;
+  --shadow:0 1px 2px rgba(0,0,0,.4), 0 2px 10px rgba(0,0,0,.25); color-scheme:dark; } }
+html { background:var(--bg); }
+body { background:linear-gradient(180deg, var(--bg) 0, var(--bg) 340px, var(--bg-2) 100%) fixed; color:var(--fg);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+a { color:var(--accent); } a:hover { color:var(--leaf-dark); }
+.site-header { max-width:1240px; margin:0 auto 14px; display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+.site-logo { display:flex; align-items:center; gap:6px; color:var(--leaf-dark); text-decoration:none; font-weight:800;
+  letter-spacing:-.5px; font-size:1.25rem; text-shadow:1px 1px 0 rgba(255,255,255,.8); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .site-logo { text-shadow:none; } }
+.site-nav { display:flex; flex-wrap:wrap; gap:2px; font-size:.92rem; font-weight:700; border-radius:999px; padding:3px;
+  background:linear-gradient(135deg, var(--leaf), var(--leaf-2)); box-shadow:inset 4px 0 0 var(--sun); }
+.site-nav a { text-decoration:none; color:#fff; padding:3px 12px; border-radius:999px; }
+.site-nav a:hover { color:#fff; background:rgba(0,0,0,.15); }
+.site-nav a[aria-current="page"] { background:#fff; color:var(--leaf-2); }
+.site-cats { display:flex; gap:2px; font-size:.92rem; font-weight:700; border-radius:999px; padding:3px;
+  border:2px solid var(--accent); background:var(--card); }
+.site-cats a { text-decoration:none; color:var(--accent); padding:1px 12px; border-radius:999px; }
+.site-cats a:hover { background:var(--goodbg); }
+.site-cats a[aria-current="page"] { background:var(--leaf-2); color:#fff; }
+.site-footer { max-width:1240px; margin:28px auto 0; color:var(--muted); font-size:.85rem; }
+h1, h2 { color:var(--leaf-dark); }
+h2 { padding-bottom:2px; border-bottom:2px solid var(--sun); display:inline-block; }
+.tablewrap, .card, .help, .tile, .stat { border-radius:var(--radius) !important; box-shadow:var(--shadow); }
+</style></head><body><header class="site-header"><a class="site-logo" href="../index.html"><svg viewBox="0 0 24 34" width="22" height="31" aria-hidden="true"><path d="M12 33 C12 26 11.6 20 12 13" stroke="#3c8531" stroke-width="2.2" fill="none" stroke-linecap="round"/><path d="M12 25 C8.5 25.5 5 23.5 3.6 20.6 C7.4 19.6 10.6 21.5 12 25 Z" fill="#5fb447" stroke="#3c8531" stroke-width="1"/><ellipse cx="12.0" cy="4.4" rx="3.1" ry="4.3" transform="rotate(0 12.0 4.4)" fill="#ffffff" stroke="#c9c2d6" stroke-width="0.8"/><ellipse cx="16.37" cy="7.58" rx="3.1" ry="4.3" transform="rotate(72 16.37 7.58)" fill="#ffffff" stroke="#c9c2d6" stroke-width="0.8"/><ellipse cx="14.7" cy="12.72" rx="3.1" ry="4.3" transform="rotate(144 14.7 12.72)" fill="#ffffff" stroke="#c9c2d6" stroke-width="0.8"/><ellipse cx="9.3" cy="12.72" rx="3.1" ry="4.3" transform="rotate(216 9.3 12.72)" fill="#ffffff" stroke="#c9c2d6" stroke-width="0.8"/><ellipse cx="7.63" cy="7.58" rx="3.1" ry="4.3" transform="rotate(288 7.63 7.58)" fill="#ffffff" stroke="#c9c2d6" stroke-width="0.8"/><circle cx="12" cy="9" r="3.1" fill="#f2c230" stroke="#d39a12" stroke-width="0.9"/></svg>Pikmin 2 Layout Ledger</a><nav class="site-cats" aria-label="Category"><a href="../index.html" aria-current=page>Pay Off Debt</a><a href="../wii/index.html">Pay Off Debt (Wii)</a><a href="../at/index.html">All Treasures</a></nav><nav class="site-nav"><a href="../index.html">All runs</a><a href="judge.html">Layouts</a><a href="report.html" aria-current=page>Seed detection</a><a href="../gecko.html">Gecko code</a><a href="../suggest.html" class=nav-suggest>Suggestion box</a></nav><button type="button" id="lang-toggle" class="lang-toggle" lang="ja" title="日本語で表示">日本語</button><style>html.i18n-wait body{visibility:hidden}.lang-toggle{margin-left:auto;font:inherit;font-size:.88rem;font-weight:700;color:var(--accent,#3c8531);background:var(--card,#fff);border:2px solid var(--accent,#3c8531);border-radius:999px;padding:1px 12px;min-height:30px;cursor:pointer}.lang-toggle:hover{background:var(--goodbg,#e3f1dc)}</style><script>(function(){var l=null;try{var q=new URLSearchParams(location.search).get("lang");l=q==="ja"||q==="en"?q:localStorage.getItem("ledger-lang")||localStorage.getItem("cavegen3-lang");}catch(e){}if(l!=="ja"&&l!=="en")l=(navigator.language||"").toLowerCase().indexOf("ja")===0?"ja":"en";if(l==="ja"){var h=document.documentElement;h.classList.add("i18n-wait");h.lang="ja";setTimeout(function(){h.classList.remove("i18n-wait")},3000);}})();</script><script src="../i18n.js" defer></script></header><main>
+<h1>jpep 1:34:48 · seed detection</h1>
+<div class="meta">Seeds read with confidence on 50 of 52 sublevels (2 uncertain: 2 low).</div>
+<details class="help"><summary>How to read a detection</summary>
+<p>Each sublevel's entry screen drops the cave name's letters with starting speeds drawn from the game's random
+number generator. The detector tracks every letter's fall (the boxes in the pictures: green = used in the fit,
+orange = matched but not used, for example while bouncing; red ticks = where the fitted fall puts the letter),
+fits one starting speed per letter, then finds the generator state that produces those speeds.</p>
+<ul>
+<li><b>Letters</b>: how many letters had a clean enough fall to measure. Each letter narrows the seed down about
+50-fold, so 10 or more letters pin it down on their own.</li>
+<li><b>Fit</b>: the typical distance in pixels between a tracked letter and its fitted fall. Below about 0.2 px is a
+clean capture; above about 0.5 px something is off (a dropped frame, blur, a mistracked letter).</li>
+<li><b>Score</b>: how far the best seed's letter speeds are from the measured ones, in units of each letter's own
+measurement error, squared and summed over the letters (each letter's share capped, so one bad letter can't
+dominate) after removing a shared speed offset. Lower is better; about 1 per letter is a perfect match.</li>
+<li><b>Next</b>: the same score for the second-best seed. A big gap between the two means nothing else comes close.</li>
+<li><b>Confidence</b>: <i>high</i> needs 10+ letters, under 4 per letter and a gap of 30+; <i>medium</i> needs 7+,
+under 6 and a gap of 15+. A seed can also be confirmed by its neighbours: consecutive sublevels' seeds sit a few
+hundred thousand steps apart in the generator, which almost never happens by chance. A <i>medium</i> seed that sits
+in order between its high neighbours (within 2 million steps of each) is counted in the totals too.</li>
+</ul>
+<p><b>Letter seed</b> is the random number generator's state when the title's letters start falling; the <b>layout
+seed</b> is its state when the floor was generated, a fixed number of steps earlier, and is what CaveGen needs.</p>
+<p>Two pictures from the video show the floor as the sublevel starts: the <b>comedown</b>, the high, wide view behind
+the title while the pod comes down (often dim, so it is brightened), and the <b>landing view</b>, the first view once
+the pod has landed. The layout, drawn by CaveGen3, outlines both on the floor: the comedown in blue (the game holds
+this one still shot, nearly straight down, while the title is up) and the landing view in yellow, with an arrow for
+the way the pod faces, so the pictures and the layout should match.</p></details>
+<nav class="chips" aria-label="Sublevels"><a class="chip high" href="#EC-1" title="high confidence">EC 1</a><a class="chip high" href="#EC-2" title="high confidence">EC 2</a><a class="chip high" href="#HoB-1" title="high confidence">HoB 1</a><a class="chip high" href="#HoB-2" title="high confidence">HoB 2</a><a class="chip high" href="#HoB-3" title="high confidence">HoB 3</a><a class="chip high" href="#HoB-4" title="high confidence">HoB 4</a><a class="chip high" href="#HoB-5" title="high confidence">HoB 5</a><a class="chip high" href="#WFG-1" title="high confidence">WFG 1</a><a class="chip high" href="#WFG-2" title="high confidence">WFG 2</a><a class="chip high" href="#WFG-3" title="high confidence">WFG 3</a><a class="chip high" href="#WFG-4" title="high confidence">WFG 4</a><a class="chip high" href="#WFG-5" title="high confidence">WFG 5</a><a class="chip high" href="#SH-1" title="high confidence">SH 1</a><a class="chip high" href="#SH-2" title="high confidence">SH 2</a><a class="chip high" href="#SH-3" title="high confidence">SH 3</a><a class="chip high" href="#SH-4" title="high confidence">SH 4</a><a class="chip high" href="#SH-5" title="high confidence">SH 5</a><a class="chip high" href="#SH-6" title="high confidence">SH 6</a><a class="chip high" href="#SH-7" title="high confidence">SH 7</a><a class="chip high" href="#BK-1" title="high confidence">BK 1</a><a class="chip high" href="#BK-2" title="high confidence">BK 2</a><a class="chip high" href="#BK-3" title="high confidence">BK 3</a><a class="chip high" href="#BK-4" title="high confidence">BK 4</a><a class="chip high" href="#BK-5" title="high confidence">BK 5</a><a class="chip high" href="#BK-6" title="high confidence">BK 6</a><a class="chip high" href="#BK-7" title="high confidence">BK 7</a><a class="chip high" href="#SCx-1" title="high confidence">SCx 1</a><a class="chip high" href="#SCx-2" title="high confidence">SCx 2</a><a class="chip high" href="#SCx-3" title="high confidence">SCx 3</a><a class="chip high" href="#SCx-4" title="high confidence">SCx 4</a><a class="chip low" href="#SCx-5" title="low confidence">SCx 5</a><a class="chip high" href="#SCx-6" title="high confidence">SCx 6</a><a class="chip high" href="#SCx-7" title="high confidence">SCx 7</a><a class="chip high" href="#SCx-8" title="high confidence">SCx 8</a><a class="chip high" href="#FC-1" title="high confidence">FC 1</a><a class="chip high" href="#FC-2" title="high confidence">FC 2</a><a class="chip low" href="#FC-3" title="low confidence">FC 3</a><a class="chip high" href="#FC-4" title="high confidence">FC 4</a><a class="chip high" href="#FC-5" title="high confidence">FC 5</a><a class="chip high" href="#FC-6" title="high confidence">FC 6</a><a class="chip high" href="#FC-7" title="high confidence">FC 7</a><a class="chip high" href="#CoS-1" title="high confidence">CoS 1</a><a class="chip high" href="#CoS-2" title="high confidence">CoS 2</a><a class="chip high" href="#CoS-3" title="high confidence">CoS 3</a><a class="chip high" href="#CoS-4" title="high confidence">CoS 4</a><a class="chip high" href="#CoS-5" title="high confidence">CoS 5</a><a class="chip high" href="#GK-1" title="high confidence">GK 1</a><a class="chip high" href="#GK-2" title="high confidence">GK 2</a><a class="chip high" href="#GK-3" title="high confidence">GK 3</a><a class="chip high" href="#GK-4" title="high confidence">GK 4</a><a class="chip high" href="#GK-5" title="high confidence">GK 5</a><a class="chip high" href="#GK-6" title="high confidence">GK 6</a></nav><p class="muted small legend-chips"><span class="chip high">high</span> read with confidence <span class="chip medium">medium</span> <span class="chip low">low</span> uncertain: left out of every total (a medium seed in order with its neighbours is counted)</p><label class="filter"><input type="checkbox" id="only-unsure"> Show only the uncertain sublevels</label>
+<section class="card high" id="EC-1">
+  <header><h2>EC 1</h2><span class="conf">high: 11 letters, a clear best seed</span></header>
+  <p class="why">11 letters measured; fit 0.08 px (clean); best seed scores 11.04 (1.0 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=493" target="_blank" rel="noopener">0:08:18</a> · <a href="judge.html#EC-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x436038E8</code></dd>
+    <dt>Letter seed</dt><dd><code>0x1D87EAF6</code></dd>
+    <dt>How</dt><dd>timed by the video clock</dd>
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_14951.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_14951.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_14951.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_14951.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_14951.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_14951.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_14951.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_14951.jpg" width="664" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_14951.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_14951.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="EC-2">
+  <header><h2>EC 2</h2><span class="conf">high: 13 letters, a clear best seed</span></header>
+  <p class="why">13 letters measured; fit 0.08 px (clean); best seed scores 14.97 (1.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=557" target="_blank" rel="noopener">0:09:22</a> · <a href="judge.html#EC-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x6908B433</code></dd>
+    <dt>Letter seed</dt><dd><code>0x5619D3F9</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_16885.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_16885.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_16885.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_16885.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_16885.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_16885.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_16885.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_16885.jpg" width="822" height="833" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_16885.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_16885.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="HoB-1">
+  <header><h2>HoB 1</h2><span class="conf">high: 12 letters, a clear best seed</span></header>
+  <p class="why">12 letters measured; fit 0.07 px (clean); best seed scores 8.51 (0.7 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=914" target="_blank" rel="noopener">0:15:19</a> · <a href="judge.html#HoB-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x784CDDC6</code></dd>
+    <dt>Letter seed</dt><dd><code>0x3BC01684</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_27589.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_27589.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_27589.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_27589.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_27589.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_27589.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_27589.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_27589.jpg" width="693" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_27589.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_27589.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="HoB-2">
+  <header><h2>HoB 2</h2><span class="conf">high: 12 letters, a clear best seed</span></header>
+  <p class="why">12 letters measured; fit 0.09 px (clean); best seed scores 9.82 (0.8 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=965" target="_blank" rel="noopener">0:16:10</a> · <a href="judge.html#HoB-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x2F0EC62B</code></dd>
+    <dt>Letter seed</dt><dd><code>0x71FCC4B1</code></dd>
+    <dt>How</dt><dd>timing step of +1 frame at fall frame 66</dd>
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_29109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_29109.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_29109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_29109.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_29109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_29109.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_29109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_29109.jpg" width="763" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_29109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_29109.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="HoB-3">
+  <header><h2>HoB 3</h2><span class="conf">high: 12 letters, a clear best seed</span></header>
+  <p class="why">12 letters measured; fit 0.07 px (clean); best seed scores 9.98 (0.8 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1005" target="_blank" rel="noopener">0:16:50</a> · <a href="judge.html#HoB-3">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x39FAEA3B</code></dd>
+    <dt>Letter seed</dt><dd><code>0x796A6B41</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_30305.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_30305.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_30305.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_30305.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_30305.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_30305.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_30305.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_30305.jpg" width="835" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_30305.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_30305.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="HoB-4">
+  <header><h2>HoB 4</h2><span class="conf">high: 12 letters, a clear best seed</span></header>
+  <p class="why">12 letters measured; fit 0.07 px (clean); best seed scores 10.62 (0.9 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1086" target="_blank" rel="noopener">0:18:11</a> · <a href="judge.html#HoB-4">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x07F81B12</code></dd>
+    <dt>Letter seed</dt><dd><code>0x5FAD4FB0</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_32749.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_32749.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_32749.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_32749.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_32749.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_32749.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_32749.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_32749.jpg" width="763" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_32749.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_32749.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="HoB-5">
+  <header><h2>HoB 5</h2><span class="conf">high: 12 letters, a clear best seed</span></header>
+  <p class="why">12 letters measured; fit 0.07 px (clean); best seed scores 3.78 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1165" target="_blank" rel="noopener">0:19:30</a> · <a href="judge.html#HoB-5">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x7FB328F1</code></dd>
+    <dt>Letter seed</dt><dd><code>0x36508A67</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_35109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_35109.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_35109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_35109.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_35109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_35109.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_35109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_35109.jpg" width="664" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_35109.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_35109.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="WFG-1">
+  <header><h2>WFG 1</h2><span class="conf">high: 17 letters, a clear best seed</span></header>
+  <p class="why">17 letters measured; fit 0.07 px (clean); best seed scores 8.02 (0.5 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1304" target="_blank" rel="noopener">0:21:49</a> · <a href="judge.html#WFG-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x144FEAC1</code></dd>
+    <dt>Letter seed</dt><dd><code>0x149A0EEA</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_39277.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_39277.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_39277.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_39277.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_39277.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_39277.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_39277.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_39277.jpg" width="727" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_39277.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_39277.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="WFG-2">
+  <header><h2>WFG 2</h2><span class="conf">high: 17 letters, a clear best seed</span></header>
+  <p class="why">17 letters measured; fit 0.07 px (clean); best seed scores 5.91 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1368" target="_blank" rel="noopener">0:22:53</a> · <a href="judge.html#WFG-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x47524FB4</code></dd>
+    <dt>Letter seed</dt><dd><code>0x79B1BB31</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_41219.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_41219.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_41219.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_41219.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_41219.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_41219.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_41219.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_41219.jpg" width="786" height="800" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_41219.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_41219.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="WFG-3">
+  <header><h2>WFG 3</h2><span class="conf">high: 17 letters, a clear best seed</span></header>
+  <p class="why">17 letters measured; fit 0.08 px (clean); best seed scores 4.19 (0.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1439" target="_blank" rel="noopener">0:24:04</a> · <a href="judge.html#WFG-3">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x128DB26B</code></dd>
+    <dt>Letter seed</dt><dd><code>0x1D4997AC</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_43330.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_43330.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_43330.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_43330.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_43330.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_43330.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_43330.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_43330.jpg" width="755" height="562" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_43330.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_43330.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="WFG-4">
+  <header><h2>WFG 4</h2><span class="conf">high: 17 letters, a clear best seed</span></header>
+  <p class="why">17 letters measured; fit 0.07 px (clean); best seed scores 4.16 (0.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1552" target="_blank" rel="noopener">0:25:57</a> · <a href="judge.html#WFG-4">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x305D6400</code></dd>
+    <dt>Letter seed</dt><dd><code>0x291C1ACD</code></dd>
+    <dt>How</dt><dd>timing step of +1 frame at fall frame 76</dd>
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_46720.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_46720.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_46720.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_46720.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_46720.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_46720.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_46720.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_46720.jpg" width="763" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_46720.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_46720.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="WFG-5">
+  <header><h2>WFG 5</h2><span class="conf">high: 17 letters, a clear best seed</span></header>
+  <p class="why">17 letters measured; fit 0.07 px (clean); best seed scores 4.87 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1593" target="_blank" rel="noopener">0:26:38</a> · <a href="judge.html#WFG-5">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x60475B3E</code></dd>
+    <dt>Letter seed</dt><dd><code>0x7E94EC53</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_47949.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_47949.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_47949.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_47949.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_47949.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_47949.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_47949.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_47949.jpg" width="813" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_47949.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_47949.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SH-1">
+  <header><h2>SH 1</h2><span class="conf">high: 11 letters, a clear best seed</span></header>
+  <p class="why">11 letters measured; fit 0.08 px (clean); best seed scores 4.1 (0.4 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1824" target="_blank" rel="noopener">0:30:29</a> · <a href="judge.html#SH-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x178A0B95</code></dd>
+    <dt>Letter seed</dt><dd><code>0x502578A1</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_54870.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_54870.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_54870.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_54870.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_54870.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_54870.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_54870.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_54870.jpg" width="780" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_54870.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_54870.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SH-2">
+  <header><h2>SH 2</h2><span class="conf">high: 11 letters, a clear best seed</span></header>
+  <p class="why">11 letters measured; fit 0.07 px (clean); best seed scores 2.07 (0.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=1882" target="_blank" rel="noopener">0:31:27</a> · <a href="judge.html#SH-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x04A4C207</code></dd>
+    <dt>Letter seed</dt><dd><code>0x21B23BB3</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_56630.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_56630.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_56630.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_56630.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_56630.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_56630.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_56630.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_56630.jpg" width="763" height="1220" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_56630.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_56630.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SH-3">
+  <header><h2>SH 3</h2><span class="conf">high: 10 letters, a clear best seed</span></header>
+  <p class="why">10 letters measured; fit 0.05 px (clean); best seed scores 0.87 (0.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2008" target="_blank" rel="noopener">0:33:33</a> · <a href="judge.html#SH-3">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x3CAEA50A</code></dd>
+    <dt>Letter seed</dt><dd><code>0x5B670926</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_60395.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_60395.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_60395.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_60395.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_60395.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_60395.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_60395.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_60395.jpg" width="664" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_60395.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_60395.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SH-4">
+  <header><h2>SH 4</h2><span class="conf">high: 11 letters, a clear best seed</span></header>
+  <p class="why">11 letters measured; fit 0.07 px (clean); best seed scores 0.79 (0.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2056" target="_blank" rel="noopener">0:34:21</a> · <a href="judge.html#SH-4">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x1D5E4BC5</code></dd>
+    <dt>Letter seed</dt><dd><code>0x7F155FD1</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_61832.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_61832.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_61832.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_61832.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_61832.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_61832.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_61832.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_61832.jpg" width="763" height="740" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_61832.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_61832.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SH-5">
+  <header><h2>SH 5</h2><span class="conf">high: 11 letters, a clear best seed</span></header>
+  <p class="why">11 letters measured; fit 0.08 px (clean); best seed scores 1.25 (0.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2151" target="_blank" rel="noopener">0:35:56</a> · <a href="judge.html#SH-5">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x0451940A</code></dd>
+    <dt>Letter seed</dt><dd><code>0x5EC42826</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_64708.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_64708.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_64708.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_64708.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_64708.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_64708.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_64708.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_64708.jpg" width="763" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_64708.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_64708.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SH-6">
+  <header><h2>SH 6</h2><span class="conf">high: 11 letters, a clear best seed</span></header>
+  <p class="why">11 letters measured; fit 0.08 px (clean); best seed scores 1.84 (0.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2226" target="_blank" rel="noopener">0:37:11</a> · <a href="judge.html#SH-6">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x46B5AA27</code></dd>
+    <dt>Letter seed</dt><dd><code>0x6784BDD3</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_66936.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_66936.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_66936.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_66936.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_66936.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_66936.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_66936.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_66936.jpg" width="897" height="742" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_66936.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_66936.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SH-7">
+  <header><h2>SH 7</h2><span class="conf">high: 11 letters, a clear best seed</span></header>
+  <p class="why">11 letters measured; fit 0.07 px (clean); best seed scores 1.36 (0.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2321" target="_blank" rel="noopener">0:38:46</a> · <a href="judge.html#SH-7">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x245D73AC</code></dd>
+    <dt>Letter seed</dt><dd><code>0x76430B68</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_69794.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_69794.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_69794.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_69794.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_69794.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_69794.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_69794.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_69794.jpg" width="786" height="800" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_69794.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_69794.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="BK-1">
+  <header><h2>BK 1</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.07 px (clean); best seed scores 4.03 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2643" target="_blank" rel="noopener">0:44:08</a> · <a href="judge.html#BK-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x1F0A613E</code></dd>
+    <dt>Letter seed</dt><dd><code>0x31B608AF</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_79442.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_79442.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_79442.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_79442.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_79442.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_79442.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_79442.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_79442.jpg" width="664" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_79442.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_79442.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="BK-2">
+  <header><h2>BK 2</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.07 px (clean); best seed scores 2.53 (0.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2684" target="_blank" rel="noopener">0:44:49</a> · <a href="judge.html#BK-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x4E4971C9</code></dd>
+    <dt>Letter seed</dt><dd><code>0x3577341E</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_80691.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_80691.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_80691.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_80691.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_80691.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_80691.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_80691.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_80691.jpg" width="763" height="691" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_80691.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_80691.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="BK-3">
+  <header><h2>BK 3</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.09 px (clean); best seed scores 3.54 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2735" target="_blank" rel="noopener">0:45:40</a> · <a href="judge.html#BK-3">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x325938B3</code></dd>
+    <dt>Letter seed</dt><dd><code>0x330EA540</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_82215.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_82215.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_82215.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_82215.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_82215.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_82215.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_82215.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_82215.jpg" width="763" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_82215.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_82215.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="BK-4">
+  <header><h2>BK 4</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.07 px (clean); best seed scores 1.92 (0.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2751" target="_blank" rel="noopener">0:45:56</a> · <a href="judge.html#BK-4">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x6E7E49DB</code></dd>
+    <dt>Letter seed</dt><dd><code>0x07AA1148</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_82690.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_82690.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_82690.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_82690.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_82690.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_82690.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_82690.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_82690.jpg" width="786" height="800" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_82690.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_82690.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="BK-5">
+  <header><h2>BK 5</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.09 px (clean); best seed scores 1.96 (0.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2827" target="_blank" rel="noopener">0:47:12</a> · <a href="judge.html#BK-5">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x73B1B5A5</code></dd>
+    <dt>Letter seed</dt><dd><code>0x630D5DCA</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_84970.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_84970.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_84970.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_84970.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_84970.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_84970.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_84970.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_84970.jpg" width="789" height="719" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_84970.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_84970.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="BK-6">
+  <header><h2>BK 6</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.06 px (clean); best seed scores 2.35 (0.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2845" target="_blank" rel="noopener">0:47:30</a> · <a href="judge.html#BK-6">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x5968F9AD</code></dd>
+    <dt>Letter seed</dt><dd><code>0x57A19B32</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_85527.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_85527.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_85527.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_85527.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_85527.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_85527.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_85527.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_85527.jpg" width="763" height="693" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_85527.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_85527.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="BK-7">
+  <header><h2>BK 7</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.08 px (clean); best seed scores 1.71 (0.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=2922" target="_blank" rel="noopener">0:48:47</a> · <a href="judge.html#BK-7">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x249A0723</code></dd>
+    <dt>Letter seed</dt><dd><code>0x5812DEF0</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_87825.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_87825.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_87825.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_87825.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_87825.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_87825.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_87825.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_87825.jpg" width="951" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_87825.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_87825.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SCx-1">
+  <header><h2>SCx 1</h2><span class="conf">high: 19 letters, a clear best seed</span></header>
+  <p class="why">19 letters measured; fit 0.07 px (clean); best seed scores 5.84 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=3402" target="_blank" rel="noopener">0:56:47</a> · <a href="judge.html#SCx-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x36C75C2A</code></dd>
+    <dt>Letter seed</dt><dd><code>0x55297B6E</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_102217.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_102217.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_102217.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_102217.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_102217.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_102217.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_102217.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_102217.jpg" width="789" height="802" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_102217.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_102217.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SCx-2">
+  <header><h2>SCx 2</h2><span class="conf">high: 19 letters, a clear best seed</span></header>
+  <p class="why">19 letters measured; fit 0.08 px (clean); best seed scores 5.09 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=3487" target="_blank" rel="noopener">0:58:12</a> · <a href="judge.html#SCx-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x243C7F78</code></dd>
+    <dt>Letter seed</dt><dd><code>0x0A55CE5C</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_104784.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_104784.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_104784.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_104784.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_104784.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_104784.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_104784.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_104784.jpg" width="763" height="733" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_104784.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_104784.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SCx-3">
+  <header><h2>SCx 3</h2><span class="conf">high: 19 letters, a clear best seed</span></header>
+  <p class="why">19 letters measured; fit 0.07 px (clean); best seed scores 5.7 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=3564" target="_blank" rel="noopener">0:59:29</a> · <a href="judge.html#SCx-3">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x28A3E257</code></dd>
+    <dt>Letter seed</dt><dd><code>0x04F0478B</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_107085.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_107085.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_107085.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_107085.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_107085.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_107085.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_107085.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_107085.jpg" width="719" height="789" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_107085.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_107085.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SCx-4">
+  <header><h2>SCx 4</h2><span class="conf">high: 19 letters, a clear best seed</span></header>
+  <p class="why">19 letters measured; fit 0.07 px (clean); best seed scores 35.6 (1.9 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=3657" target="_blank" rel="noopener">1:01:02</a> · <a href="judge.html#SCx-4">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x7D4AC725</code></dd>
+    <dt>Letter seed</dt><dd><code>0x4F07E3F9</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_109883.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_109883.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_109883.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_109883.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_109883.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_109883.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_109883.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_109883.jpg" width="719" height="789" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_109883.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_109883.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card low" id="SCx-5">
+  <header><h2>SCx 5</h2><span class="conf">low: not confirmed by the neighbouring sublevels</span></header>
+  <p class="why">7 letters measured; fit 0.08 px (clean); best seed scores 36.74 (5.2 per letter); next best 66.89, a gap of 30.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=3710" target="_blank" rel="noopener">1:01:55</a> · <a href="judge.html#SCx-5">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x1802B564</code></dd>
+    <dt>Letter seed</dt><dd><code>0x6304DA88</code></dd>
+    <dt>How</dt><dd>timed by the video clock, timing step of -1 frame at fall frame 107 (its own read was out of RNG order with its neighbours)</dd>
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_111465.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_111465.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_111465.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_111465.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_111465.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_111465.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_111465.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_111465.jpg" width="664" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_111465.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_111465.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SCx-6">
+  <header><h2>SCx 6</h2><span class="conf">high: 11 letters, a clear best seed</span></header>
+  <p class="why">11 letters measured; fit 0.09 px (clean); best seed scores 38.69 (3.5 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=3740" target="_blank" rel="noopener">1:02:25</a> · <a href="judge.html#SCx-6">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x2E0F286F</code></dd>
+    <dt>Letter seed</dt><dd><code>0x47520623</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_112353.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_112353.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_112353.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_112353.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_112353.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_112353.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_112353.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_112353.jpg" width="763" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_112353.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_112353.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SCx-7">
+  <header><h2>SCx 7</h2><span class="conf">high: 19 letters, a clear best seed</span></header>
+  <p class="why">19 letters measured; fit 0.07 px (clean); best seed scores 2.83 (0.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=3831" target="_blank" rel="noopener">1:03:56</a> · <a href="judge.html#SCx-7">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x6104AAF2</code></dd>
+    <dt>Letter seed</dt><dd><code>0x0C654BB6</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_115104.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_115104.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_115104.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_115104.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_115104.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_115104.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_115104.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_115104.jpg" width="804" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_115104.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_115104.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="SCx-8">
+  <header><h2>SCx 8</h2><span class="conf">high: 19 letters, a clear best seed</span></header>
+  <p class="why">19 letters measured; fit 0.08 px (clean); best seed scores 5.8 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=3965" target="_blank" rel="noopener">1:06:10</a> · <a href="judge.html#SCx-8">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x61730379</code></dd>
+    <dt>Letter seed</dt><dd><code>0x7EEC960D</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_119110.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_119110.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_119110.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_119110.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_119110.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_119110.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_119110.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_119110.jpg" width="789" height="719" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_119110.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_119110.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="FC-1">
+  <header><h2>FC 1</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.09 px (clean); best seed scores 16.46 (1.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4090" target="_blank" rel="noopener">1:08:15</a> · <a href="judge.html#FC-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x6F97193B</code></dd>
+    <dt>Letter seed</dt><dd><code>0x14DCE528</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_122865.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_122865.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_122865.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_122865.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_122865.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_122865.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_122865.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_122865.jpg" width="786" height="800" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_122865.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_122865.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="FC-2">
+  <header><h2>FC 2</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.08 px (clean); best seed scores 16.95 (1.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4181" target="_blank" rel="noopener">1:09:46</a> · <a href="judge.html#FC-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x35A97ADB</code></dd>
+    <dt>Letter seed</dt><dd><code>0x741AAE48</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_125605.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_125605.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_125605.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_125605.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_125605.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_125605.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_125605.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_125605.jpg" width="813" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_125605.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_125605.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card low" id="FC-3">
+  <header><h2>FC 3</h2><span class="conf">low: only 6 letters measured (needs 7+)</span></header>
+  <p class="why">6 letters measured; fit 0.29 px (fair); best seed scores 23.38 (3.9 per letter); next best 23.62, a gap of 0.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4240" target="_blank" rel="noopener">1:10:45</a> · <a href="judge.html#FC-3">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x02024AE1</code></dd>
+    <dt>Letter seed</dt><dd><code>0x77223556</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_127366.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_127366.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_127366.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_127366.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_127366.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_127366.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_127366.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_127366.jpg" width="722" height="789" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_127366.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_127366.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="FC-4">
+  <header><h2>FC 4</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.08 px (clean); best seed scores 16.55 (1.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4351" target="_blank" rel="noopener">1:12:36</a> · <a href="judge.html#FC-4">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x4DF1D45E</code></dd>
+    <dt>Letter seed</dt><dd><code>0x14B5654F</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_130683.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_130683.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_130683.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_130683.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_130683.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_130683.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_130683.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_130683.jpg" width="770" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_130683.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_130683.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="FC-5">
+  <header><h2>FC 5</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.09 px (clean); best seed scores 17.97 (1.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4422" target="_blank" rel="noopener">1:13:47</a> · <a href="judge.html#FC-5">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x6C28F820</code></dd>
+    <dt>Letter seed</dt><dd><code>0x78BEC069</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_132839.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_132839.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_132839.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_132839.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_132839.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_132839.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_132839.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_132839.jpg" width="693" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_132839.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_132839.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="FC-6">
+  <header><h2>FC 6</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.07 px (clean); best seed scores 14.85 (1.1 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4485" target="_blank" rel="noopener">1:14:50</a> · <a href="judge.html#FC-6">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x6F3DE63E</code></dd>
+    <dt>Letter seed</dt><dd><code>0x761169AF</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_134703.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_134703.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_134703.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_134703.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_134703.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_134703.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_134703.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_134703.jpg" width="664" height="765" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_134703.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_134703.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="FC-7">
+  <header><h2>FC 7</h2><span class="conf">high: 14 letters, a clear best seed</span></header>
+  <p class="why">14 letters measured; fit 0.09 px (clean); best seed scores 16.42 (1.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4511" target="_blank" rel="noopener">1:15:16</a> · <a href="judge.html#FC-7">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x4D74A7C1</code></dd>
+    <dt>Letter seed</dt><dd><code>0x283C68B6</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_135494.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_135494.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_135494.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_135494.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_135494.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_135494.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_135494.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_135494.jpg" width="763" height="664" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_135494.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_135494.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="CoS-1">
+  <header><h2>CoS 1</h2><span class="conf">high: 16 letters, a clear best seed</span></header>
+  <p class="why">16 letters measured; fit 0.10 px (clean); best seed scores 24.46 (1.5 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4706" target="_blank" rel="noopener">1:18:31</a> · <a href="judge.html#CoS-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x1277FF06</code></dd>
+    <dt>Letter seed</dt><dd><code>0x36EEA418</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_141355.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_141355.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_141355.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_141355.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_141355.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_141355.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_141355.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_141355.jpg" width="747" height="799" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_141355.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_141355.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="CoS-2">
+  <header><h2>CoS 2</h2><span class="conf">high: 16 letters, a clear best seed</span></header>
+  <p class="why">16 letters measured; fit 0.08 px (clean); best seed scores 2.77 (0.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4729" target="_blank" rel="noopener">1:18:54</a> · <a href="judge.html#CoS-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x4D2FA86A</code></dd>
+    <dt>Letter seed</dt><dd><code>0x078CB4DC</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_142032.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_142032.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_142032.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_142032.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_142032.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_142032.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_142032.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_142032.jpg" width="789" height="719" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_142032.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_142032.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="CoS-3">
+  <header><h2>CoS 3</h2><span class="conf">high: 16 letters, a clear best seed</span></header>
+  <p class="why">16 letters measured; fit 0.08 px (clean); best seed scores 6.09 (0.4 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4819" target="_blank" rel="noopener">1:20:24</a> · <a href="judge.html#CoS-3">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x73488B3A</code></dd>
+    <dt>Letter seed</dt><dd><code>0x08FBD32C</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_144738.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_144738.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_144738.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_144738.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_144738.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_144738.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_144738.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_144738.jpg" width="789" height="719" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_144738.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_144738.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="CoS-4">
+  <header><h2>CoS 4</h2><span class="conf">high: 16 letters, a clear best seed</span></header>
+  <p class="why">16 letters measured; fit 0.08 px (clean); best seed scores 3.19 (0.2 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4923" target="_blank" rel="noopener">1:22:08</a> · <a href="judge.html#CoS-4">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x6AC50E47</code></dd>
+    <dt>Letter seed</dt><dd><code>0x46A07EF1</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_147846.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_147846.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_147846.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_147846.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_147846.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_147846.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_147846.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_147846.jpg" width="789" height="719" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_147846.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_147846.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="CoS-5">
+  <header><h2>CoS 5</h2><span class="conf">high: 16 letters, a clear best seed</span></header>
+  <p class="why">16 letters measured; fit 0.08 px (clean); best seed scores 7.41 (0.5 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=4961" target="_blank" rel="noopener">1:22:46</a> · <a href="judge.html#CoS-5">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x7B77317E</code></dd>
+    <dt>Letter seed</dt><dd><code>0x2E1065D0</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_148997.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_148997.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_148997.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_148997.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_148997.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_148997.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_148997.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_148997.jpg" width="789" height="722" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_148997.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_148997.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="GK-1">
+  <header><h2>GK 1</h2><span class="conf">high: 15 letters, a clear best seed</span></header>
+  <p class="why">15 letters measured; fit 0.08 px (clean); best seed scores 14.09 (0.9 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=5160" target="_blank" rel="noopener">1:26:05</a> · <a href="judge.html#GK-1">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x40A4C05F</code></dd>
+    <dt>Letter seed</dt><dd><code>0x26A8A84E</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_154964.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_154964.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_154964.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_154964.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_154964.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_154964.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_154964.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_154964.jpg" width="726" height="611" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_154964.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_154964.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="GK-2">
+  <header><h2>GK 2</h2><span class="conf">high: 10 letters, a clear best seed</span></header>
+  <p class="why">10 letters measured; fit 0.05 px (clean); best seed scores 2.67 (0.3 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=5177" target="_blank" rel="noopener">1:26:22</a> · <a href="judge.html#GK-2">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x35439CA0</code></dd>
+    <dt>Letter seed</dt><dd><code>0x6EF195B3</code></dd>
+    <dt>How</dt><dd>timed by the video clock, timing step of +1 frame at fall frame 96</dd>
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_155485.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_155485.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_155485.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_155485.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_155485.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_155485.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_155485.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_155485.jpg" width="664" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_155485.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_155485.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="GK-3">
+  <header><h2>GK 3</h2><span class="conf">high: 15 letters, a clear best seed</span></header>
+  <p class="why">15 letters measured; fit 0.07 px (clean); best seed scores 10.75 (0.7 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=5235" target="_blank" rel="noopener">1:27:20</a> · <a href="judge.html#GK-3">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x061B1816</code></dd>
+    <dt>Letter seed</dt><dd><code>0x58E77DC1</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_157224.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_157224.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_157224.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_157224.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_157224.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_157224.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_157224.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_157224.jpg" width="664" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_157224.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_157224.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="GK-4">
+  <header><h2>GK 4</h2><span class="conf">high: 15 letters, a clear best seed</span></header>
+  <p class="why">15 letters measured; fit 0.08 px (clean); best seed scores 9.37 (0.6 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=5339" target="_blank" rel="noopener">1:29:04</a> · <a href="judge.html#GK-4">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x6A4FBB16</code></dd>
+    <dt>Letter seed</dt><dd><code>0x2ACB0CC1</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_160327.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_160327.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_160327.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_160327.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_160327.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_160327.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_160327.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_160327.jpg" width="802" height="789" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_160327.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_160327.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="GK-5">
+  <header><h2>GK 5</h2><span class="conf">high: 15 letters, a clear best seed</span></header>
+  <p class="why">15 letters measured; fit 0.08 px (clean); best seed scores 9.39 (0.6 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=5433" target="_blank" rel="noopener">1:30:38</a> · <a href="judge.html#GK-5">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x244569D7</code></dd>
+    <dt>Letter seed</dt><dd><code>0x3CDC66A6</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_163148.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_163148.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_163148.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_163148.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_163148.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_163148.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_163148.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_163148.jpg" width="801" height="757" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_163148.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_163148.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+<section class="card high" id="GK-6">
+  <header><h2>GK 6</h2><span class="conf">high: 15 letters, a clear best seed</span></header>
+  <p class="why">15 letters measured; fit 0.07 px (clean); best seed scores 8.41 (0.6 per letter); no runner-up seed.</p>
+  <dl>
+    <dt>Video</dt><dd><a href="https://www.youtube.com/watch?v=tSKToehDcp4&amp;t=5509" target="_blank" rel="noopener">1:31:54</a> · <a href="judge.html#GK-6">layout and luck</a></dd>
+    <dt>Layout seed</dt><dd><code>0x5EEC19CA</code></dd>
+    <dt>Letter seed</dt><dd><code>0x34E99CC5</code></dd>
+    
+  </dl>
+  <div class="imgs"><figure class=wide><a href="img/fall_165422.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/fall_165422.jpg" width="1200" height="435" alt="falling letters"></a><figcaption>Falling letters: green boxes were used in the fit, orange ones were not; the plot below shows each letter&#x27;s fall against its fitted curve. Click to enlarge.</figcaption></figure><figure><a href="img/view_comedown_165422.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_comedown_165422.jpg" width="480" height="360" alt="comedown"></a><figcaption>Comedown (behind the title, brightened)</figcaption></figure><figure><a href="img/view_landing_165422.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/view_landing_165422.jpg" width="480" height="360" alt="landing view"></a><figcaption>Landing view</figcaption></figure><figure><a href="img/layout_views_165422.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/layout_views_165422.jpg" width="732" height="763" alt="layout"></a><figcaption>Layout (CaveGen3): comedown (blue), landing view (yellow), pod facing (arrow)</figcaption></figure><figure><a href="img/entry_165422.jpg" target="_blank" rel="noopener"><img loading="lazy" src="img/entry_165422.jpg" alt="entry screen"></a><figcaption>Entry screen</figcaption></figure></div>
+</section>
+</main>
+<script>
+const only = document.getElementById('only-unsure');
+if (only) only.addEventListener('change', () => document.body.classList.toggle('only-unsure', only.checked));
+</script><footer class="site-footer">Layouts, pictures, treasures and the judge from <a href="https://jhawk4.github.io/CaveGen3/">CaveGen3</a>; runs from <a href="https://www.speedrun.com/pikmin2">speedrun.com</a>. Source: <a href="https://github.com/JHawk4/pikmin2-layout-ledger">github.com/JHawk4/pikmin2-layout-ledger</a>.</footer><script>
+for (const a of document.querySelectorAll('a.nav-suggest, a.suggest-link')) a.addEventListener('click', () => {
+  // the page's path from the site root (where suggest.html is), e.g. "accuracy.html" or "at/index.html"
+  const u = new URL(a.href), base = new URL('.', u).pathname, path = location.pathname;
+  const here = (path.startsWith(base) ? path.slice(base.length) : path.split('/').pop()) || 'index.html';
+  u.searchParams.set('from', here); a.href = u.toString(); });
+</script></body></html>
