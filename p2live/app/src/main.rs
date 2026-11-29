@@ -96,7 +96,12 @@ fn main() {
             let seed = u64::from_str_radix(args[3].trim_start_matches("0x"), 16).unwrap();
             for _ in 0..2 {
                 let t1 = Instant::now();
-                let (_, png) = painter.png(&args[2], seed, &cavegen3_cli::render::Options::default()).expect("render");
+                // as the app draws it: the pod's arrow, turned so the pod faces up
+                let opts = cavegen3_cli::render::Options { quick_glance: true, pod_angle: true, ..Default::default() };
+                let (layout, png) = painter.png(&args[2], seed, &opts).expect("render");
+                let angle = layout.objects.iter().find(|o| o.kind == "ship").and_then(|o| o.angle);
+                println!("pod angle {angle:?}");
+                let png = angle.and_then(|a| engine::pod_up(&png, a)).unwrap_or(png);
                 println!("rendered in {:.3} s, {} bytes", t1.elapsed().as_secs_f64(), png.len());
                 std::fs::write(&args[4], png).unwrap();
             }
@@ -175,9 +180,14 @@ fn headless(args: &[String]) {
     use engine::{Cmd, DetectCfg, Engine};
     use settings::{Category, Language, LayoutView};
     let name = args.first().cloned().unwrap_or_default();
-    let spec = if std::path::Path::new(&name).is_file() { SourceSpec::Video { path: name } } else { SourceSpec::Camera { name } };
+    let spec = if std::path::Path::new(&name).is_file() || capture::is_link(&name) { SourceSpec::Video { path: name } } else { SourceSpec::Camera { name } };
     let find: f64 = opt(args, "--find", 20.0);
     let run: f64 = opt(args, "--run", 60.0);
+    // a video: where to start (seconds), and the speed in percent (0 = as fast as possible);
+    // with --until-end the run goes on to the video's end
+    let start: f64 = opt(args, "--start", 0.0);
+    let speed: u32 = opt(args, "--speed", 100);
+    let until_end = args.iter().any(|a| a == "--until-end");
     let port: u16 = opt(args, "--port", 8787);
     let category = match opt(args, "--category", String::from("pod")).as_str() {
         "at" => Category::At,
@@ -195,6 +205,9 @@ fn headless(args: &[String]) {
     let overlay = server::start(engine.shared.clone(), port);
     println!("Browser Source: {} {}", overlay.url(), overlay.error.clone().unwrap_or_default());
     engine.send(Cmd::Source(Some(spec)));
+    if start > 0.0 {
+        engine.send(Cmd::VideoSeek(start));
+    }
     engine.send(Cmd::FindFeed(true));
     let t0 = Instant::now();
     let mut printed = 0usize;
@@ -212,14 +225,30 @@ fn headless(args: &[String]) {
     let (samples, crop) = *engine.shared.feed.lock().unwrap();
     let st = engine.shared.status.lock().unwrap().clone();
     println!("game picture after {samples} samples: {crop:?} (capture {}x{}, {:.1} fps received)", st.w, st.h, st.received_fps);
-    let crop = crop.unwrap_or(capture::Crop::full(st.w, st.h));
+    let mut crop = crop.unwrap_or(capture::Crop::full(st.w, st.h));
+    // --crop x0,y0,x1,y1: the game picture, instead of the one found
+    let given: Vec<usize> = opt(args, "--crop", String::new()).split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    if given.len() == 4 {
+        crop = capture::Crop { x0: given[0], y0: given[1], x1: given[2], y1: given[3] };
+    }
     engine.send(Cmd::FindFeed(false));
     engine.send(Cmd::Crop(Some(crop)));
     engine.send(Cmd::Detect(Some(DetectCfg { category, language: Language::Auto, hint: None, view: LayoutView::default(), manip: Default::default(), console })));
+    if speed != 100 || until_end {
+        // the game picture is found: read the video again from its start, at the speed asked
+        engine.send(Cmd::VideoSpeed(speed));
+        engine.send(Cmd::VideoSeek(start));
+    }
     let t1 = Instant::now();
-    while t1.elapsed().as_secs_f64() < run {
+    loop {
         std::thread::sleep(Duration::from_millis(500));
         flush(&engine);
+        let st = engine.shared.status.lock().unwrap().clone();
+        let ended = st.video_ended && st.received_fps == 0.0 && !st.opening;
+        if ended || (!until_end && t1.elapsed().as_secs_f64() >= run) {
+            println!("stopped at {:.0} s of the video after {:.0} s", st.video_pos.unwrap_or(0.0), t1.elapsed().as_secs_f64());
+            break;
+        }
     }
     for e in engine.shared.entries.lock().unwrap().iter() {
         println!(
@@ -241,6 +270,7 @@ fn headless(args: &[String]) {
         if let Some(r) = &ch.roll {
             println!("last roll: {} end {:?} at {:?} ({})", r.final_display, r.end_state.map(|e| ch.rng.hex(e)), r.end_frame, r.note);
         }
+        println!("rolls: {}", ch.rolls.iter().map(|(f, e, _)| format!("{f}:{}", e.map(|e| ch.rng.hex(e)).unwrap_or_else(|| "-".into()))).collect::<Vec<_>>().join(" "));
         if let Some(p) = &ch.plan {
             println!("table {:?}, special {:?}", p.table, p.special);
             for o in p.options.iter().take(8) {

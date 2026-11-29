@@ -49,6 +49,12 @@ pub enum Cmd {
     /// Story: a layout seed the user marked as right (the next seeds are searched near it), or
     /// none to forget it.
     Anchor(Option<u64>),
+    /// A video source: start again from this many seconds in.
+    VideoSeek(f64),
+    /// A video source: speed in percent of real time; 0 = as fast as the seeds can be read.
+    VideoSpeed(u32),
+    /// Step an entry's layout seed by this many RNG draws (an extra frame advance).
+    Nudge(usize, i64),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +67,13 @@ pub struct Status {
     /// frames per second actually received over the last second or so
     pub received_fps: f64,
     pub detecting: bool,
+    /// the source is being opened (a camera can take seconds)
+    pub opening: bool,
+    /// a video source: seconds played to, its length, speed (percent; 0 = flat out), at its end
+    pub video_pos: Option<f64>,
+    pub video_len: f64,
+    pub video_speed: u32,
+    pub video_ended: bool,
     pub on_entry_screen: bool,
     /// entry screens seen (whether or not they gave a seed)
     pub screens: usize,
@@ -79,6 +92,9 @@ pub struct Entry {
     /// the sublevel is the order of play's guess, not read on screen yet
     pub sublevel_guess: bool,
     pub layout_seed: Option<u64>,
+    /// the detector's seed, and how many draws the user stepped away from it
+    pub base_seed: Option<u64>,
+    pub nudge: i64,
     pub confidence: String,
     pub chained: bool,
     /// found near the user's anchor
@@ -233,9 +249,16 @@ fn render_thread(shared: Arc<Shared>, rx: Receiver<RenderJob>, repaint: Arc<dyn 
             job = j;
         }
         let t0 = Instant::now();
-        let opts = cavegen3_cli::render::Options { quick_glance: job.view.quick_glance, pretty: job.view.pretty, ..Default::default() };
+        let opts = cavegen3_cli::render::Options { quick_glance: job.view.quick_glance, pretty: job.view.pretty, pod_angle: job.view.pod_angle, ..Default::default() };
         painter.generator = job.rng.cavegen();
-        let res = painter.png(&job.sublevel, job.seed, &opts);
+        let res = painter.png(&job.sublevel, job.seed, &opts).map(|(layout, png)| {
+            let angle = layout.objects.iter().find(|o| o.kind == "ship").and_then(|o| o.angle);
+            let png = match angle.filter(|_| job.view.pod_up) {
+                Some(a) => pod_up(&png, a).unwrap_or(png),
+                None => png,
+            };
+            (layout, png)
+        });
         let score = painter
             .query(&["judge", &job.sublevel, job.judge, &job.seed.to_string(), job.rng.name()])
             .ok()
@@ -266,7 +289,19 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
         let (shared, repaint) = (shared.clone(), repaint.clone());
         std::thread::Builder::new().name("cavegen".into()).spawn(move || render_thread(shared, rrx, repaint)).unwrap();
     }
+    // keep COM's multithreaded apartment alive on this thread: cameras are opened on short-lived
+    // threads and used from here
+    #[cfg(windows)]
+    crate::dshow::init();
     let mut source: Option<Source> = None;
+    let mut cur_spec: Option<SourceSpec> = None;
+    // a video's speed (percent; 0 = flat out). Off real time, the detectors work on this thread
+    // (nothing is skipped; the video waits for them)
+    let mut speed = 100u32;
+    // sources are opened (and closed) on threads of their own: a camera can take seconds, or
+    // never answer, and nothing here may wait for it
+    let (otx, orx) = channel::<(u64, SourceSpec, Result<Source, String>)>();
+    let mut open_gen = 0u64;
     let mut crop: Option<Crop> = None;
     let mut detect: Option<DetectCfg> = None;
     let mut live: Option<(Live, Receiver<LiveResult>)> = None;
@@ -277,8 +312,11 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
     let mut last_preview = Instant::now() - Duration::from_secs(1);
     let mut was_on_screen = false;
 
-    let new_live = |shared: &Arc<Shared>, d: &DetectCfg, fps: f64| -> (Live, Receiver<LiveResult>) {
+    let new_live = |shared: &Arc<Shared>, d: &DetectCfg, fps: f64, sync: bool| -> (Live, Receiver<LiveResult>) {
         let mut cfg = LiveConfig::new(fps, cave_list(d.category, d.language));
+        if sync {
+            cfg.workers = 0;
+        }
         cfg.hint = shared.hint.lock().unwrap().or(d.hint).map(|(sy, ratio)| ScaleHint { sy, ratio });
         set_rng(&mut cfg, d.console);
         let sh = shared.clone();
@@ -292,26 +330,78 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
         loop {
             match rx.try_recv() {
                 Ok(Cmd::Source(spec)) => {
-                    source = None;
+                    if let Some(old) = source.take() {
+                        std::thread::spawn(move || drop(old));
+                    }
                     live = None;
-                    let mut st = shared.status.lock().unwrap();
-                    *st = Status { detecting: st.detecting, ..Default::default() };
+                    open_gen += 1;
+                    {
+                        let mut st = shared.status.lock().unwrap();
+                        *st = Status { detecting: st.detecting, video_speed: speed, ..Default::default() };
+                        st.source = spec.as_ref().map(|s| s.label());
+                        st.opening = spec.is_some();
+                    }
                     *shared.preview.lock().unwrap() = None;
+                    cur_spec = spec.clone();
                     if let Some(spec) = spec {
-                        st.source = Some(spec.label());
-                        match Source::open(&spec) {
-                            Ok(s) => {
-                                (st.w, st.h, st.fps) = (s.w, s.h, s.fps);
-                                shared.log(format!("opened {} ({}x{} at {:.2} fps)", spec.label(), s.w, s.h, s.fps));
-                                source = Some(s);
-                            }
-                            Err(e) => {
-                                shared.log(format!("could not open {}: {e}", spec.label()));
-                                st.error = Some(e);
+                        spawn_open(&otx, open_gen, spec, 0.0, speed, &repaint);
+                    }
+                    repaint();
+                }
+                Ok(Cmd::VideoSeek(pos)) => {
+                    if let Some(spec @ SourceSpec::Video { .. }) = cur_spec.clone() {
+                        if let Some(old) = source.take() {
+                            std::thread::spawn(move || drop(old));
+                        }
+                        // the frames jump: the detectors start afresh (the run's entries stay)
+                        live = None;
+                        if chpipe.is_some() {
+                            chpipe = Some(ChPipe::new(speed != 100));
+                        }
+                        open_gen += 1;
+                        {
+                            let mut st = shared.status.lock().unwrap();
+                            st.opening = true;
+                            st.error = None;
+                            st.video_ended = false;
+                            st.video_pos = Some(pos.max(0.0));
+                        }
+                        spawn_open(&otx, open_gen, spec, pos.max(0.0), speed, &repaint);
+                        repaint();
+                    }
+                }
+                Ok(Cmd::VideoSpeed(s)) => {
+                    let was_sync = speed != 100;
+                    speed = s;
+                    shared.status.lock().unwrap().video_speed = s;
+                    if let Some(v) = source.as_ref().and_then(|s| s.video.as_ref()) {
+                        v.speed.store(s, Ordering::Relaxed);
+                    }
+                    if was_sync != (s != 100) {
+                        live = None;
+                        if let Some(p) = chpipe.as_mut() {
+                            p.sync = s != 100;
+                        }
+                    }
+                    repaint();
+                }
+                Ok(Cmd::Nudge(key, delta)) => {
+                    let mut entries = shared.entries.lock().unwrap();
+                    if let (Some(e), Some(d)) = (entries.iter_mut().find(|e| e.key == key), detect.as_ref()) {
+                        if let Some(s) = e.layout_seed {
+                            let ns = d.console.core().next(s, delta);
+                            e.layout_seed = Some(ns);
+                            e.nudge += delta;
+                            e.png = None;
+                            e.score = None;
+                            e.version += 1;
+                            if let Some(sub) = e.sublevel_id() {
+                                let _ = rtx.send(RenderJob { key: e.key, sublevel: sub, seed: ns, judge: d.category.judge(), view: d.view.clone(), rng: d.console });
                             }
                         }
                     }
-                    drop(st);
+                    drop(entries);
+                    shared.version.fetch_add(1, Ordering::SeqCst);
                     repaint();
                 }
                 Ok(Cmd::Crop(c)) => crop = c,
@@ -326,7 +416,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
                                 *ch = ChState::new(m, d.console, d.manip.clone());
                             }
                             ch.settings = d.manip.clone();
-                            chpipe = Some(ChPipe::new());
+                            chpipe = Some(ChPipe::new(speed != 100));
                         }
                     }
                     detect = d;
@@ -341,7 +431,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
                     }
                     *shared.anchor.lock().unwrap() = None;
                     if chpipe.is_some() {
-                        chpipe = Some(ChPipe::new());
+                        chpipe = Some(ChPipe::new(speed != 100));
                     }
                     shared.entries.lock().unwrap().clear();
                     shared.version.fetch_add(1, Ordering::SeqCst);
@@ -379,6 +469,8 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
                             confidence: "high".into(),
                             chained: false,
                             anchored: false,
+                            base_seed: Some(seed),
+                            nudge: 0,
                             rng: detect.as_ref().map(|d| d.console).unwrap_or_default(),
                             ready_s: 0.0,
                             png: None,
@@ -410,10 +502,42 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
             }
         }
 
+        // a source that finished opening (a stale one, replaced meanwhile, is closed again)
+        while let Ok((id, spec, res)) = orx.try_recv() {
+            if id != open_gen {
+                std::thread::spawn(move || drop(res));
+                continue;
+            }
+            let mut st = shared.status.lock().unwrap();
+            st.opening = false;
+            match res {
+                Ok(s) => {
+                    (st.w, st.h, st.fps) = (s.w, s.h, s.fps);
+                    shared.log(format!("opened {} ({}x{} at {:.2} fps)", spec.label(), s.w, s.h, s.fps));
+                    source = Some(s);
+                }
+                Err(e) => {
+                    shared.log(format!("could not open {}: {e}", spec.label()));
+                    st.error = Some(e);
+                }
+            }
+            drop(st);
+            repaint();
+        }
         let Some(src) = source.as_ref() else {
             std::thread::sleep(Duration::from_millis(30));
             continue;
         };
+        if let Some(v) = &src.video {
+            let mut st = shared.status.lock().unwrap();
+            st.video_pos = Some(v.start_s + v.frames.load(Ordering::Relaxed) as f64 / src.fps.max(1.0));
+            st.video_len = v.duration_s;
+            let ended = v.ended.load(Ordering::SeqCst);
+            if ended != st.video_ended {
+                st.video_ended = ended;
+                repaint();
+            }
+        }
         let frame = match src.rx.recv_timeout(Duration::from_millis(100)) {
             Ok(f) => f,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -422,7 +546,16 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
                 continue;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                shared.status.lock().unwrap().error = Some("the source stopped".into());
+                let mut st = shared.status.lock().unwrap();
+                if source.as_ref().is_some_and(|s| s.video.is_some()) {
+                    // a video's end: it can be played again from anywhere
+                    st.video_ended = true;
+                    st.received_fps = 0.0;
+                } else {
+                    st.error = Some("the source stopped".into());
+                }
+                drop(st);
+                repaint();
                 source = None;
                 continue;
             }
@@ -448,7 +581,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
         if let (Some(pipe), Some(c)) = (chpipe.as_mut(), crop) {
             pipe.push(idx, &frame, c, src.fps, &shared.ch, &repaint);
         } else if let (Some(d), Some(c)) = (detect.as_ref(), crop) {
-            let (lv, _) = live.get_or_insert_with(|| new_live(&shared, d, src.fps));
+            let (lv, _) = live.get_or_insert_with(|| new_live(&shared, d, src.fps, speed != 100));
             lv.push(idx, frame.gray(c));
             let on = lv.on_entry_screen();
             if on != was_on_screen {
@@ -523,6 +656,8 @@ fn apply(shared: &Shared, r: &LiveResult, rng: Gen) -> Entry {
                 confidence: String::new(),
                 chained: false,
                 anchored: false,
+                base_seed: None,
+                nudge: 0,
                 rng,
                 ready_s: r.ready_after_s,
                 png: None,
@@ -534,10 +669,16 @@ fn apply(shared: &Shared, r: &LiveResult, rng: Gen) -> Entry {
         }
     };
     let e = &mut entries[i];
-    let redraw = e.layout_seed != seed || e.sublevel != r.sublevel;
+    // a seed the user stepped stays, unless the detector changes its own answer
+    let changed = e.base_seed != seed;
+    let redraw = changed || e.sublevel != r.sublevel;
     e.sublevel = r.sublevel;
     e.sublevel_guess = guess;
-    e.layout_seed = seed;
+    if changed {
+        e.base_seed = seed;
+        e.layout_seed = seed;
+        e.nudge = 0;
+    }
     e.confidence = format!("{:?}", r.confidence).to_lowercase();
     e.chained = r.chained.is_some();
     e.anchored = live_anchored(r);
@@ -558,6 +699,65 @@ fn apply(shared: &Shared, r: &LiveResult, rng: Gen) -> Entry {
         if e.chained { ", chained" } else { "" }
     ));
     e.clone()
+}
+
+fn spawn_open(otx: &Sender<(u64, SourceSpec, Result<Source, String>)>, id: u64, spec: SourceSpec, start_s: f64, speed: u32, repaint: &Arc<dyn Fn() + Send + Sync>) {
+    let (otx, rp) = (otx.clone(), repaint.clone());
+    std::thread::Builder::new()
+        .name("open".into())
+        .spawn(move || {
+            let r = Source::open_at(&spec, start_s, speed);
+            let _ = otx.send((id, spec, r));
+            rp();
+        })
+        .ok();
+}
+
+/// The picture turned by quarter turns so the pod (facing `degrees`, 0 = down the picture,
+/// 90 = right) points as close to up as it can.
+pub fn pod_up(png: &[u8], degrees: f32) -> Option<Vec<u8>> {
+    let a = degrees.to_radians();
+    // the pod's direction on the picture (y down); k quarter turns clockwise map (x, y) to (-y, x)
+    let (mut x, mut y) = (a.sin(), a.cos());
+    let (mut best, mut turns) = (y, 0);
+    for k in 1..4 {
+        (x, y) = (-y, x);
+        if y < best - 1e-4 {
+            (best, turns) = (y, k);
+        }
+    }
+    if turns == 0 {
+        return None;
+    }
+    let mut dec = png::Decoder::new(std::io::Cursor::new(png));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = dec.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let (w, h, ch) = (info.width as usize, info.height as usize, info.color_type.samples());
+    let mut src = buf[..w * h * ch].to_vec();
+    let (mut w, mut h) = (w, h);
+    for _ in 0..turns {
+        // clockwise: the pixel at (x, y) goes to (h - 1 - y, x) of an h x w picture
+        let mut dst = vec![0u8; w * h * ch];
+        for yy in 0..h {
+            for xx in 0..w {
+                let (nx, ny) = (h - 1 - yy, xx);
+                dst[(ny * h + nx) * ch..(ny * h + nx) * ch + ch].copy_from_slice(&src[(yy * w + xx) * ch..(yy * w + xx) * ch + ch]);
+            }
+        }
+        src = dst;
+        (w, h) = (h, w);
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(info.color_type);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        enc.write_header().ok()?.write_image_data(&src).ok()?;
+    }
+    Some(out)
 }
 
 // the core detector's console and anchor (p2live::live)

@@ -50,6 +50,11 @@ fn com() {
     }
 }
 
+/// Join COM's multithreaded apartment on this thread (keeps it alive while the thread lives).
+pub fn init() {
+    com();
+}
+
 fn devices() -> windows::core::Result<Vec<IMoniker>> {
     com();
     unsafe {

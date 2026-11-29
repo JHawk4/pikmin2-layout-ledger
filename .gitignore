@@ -5,3 +5,6 @@ __pycache__/
 *.egg-info/
 /vendor/
 /data/
+
+# packaged app folders
+p2live/app/dist/

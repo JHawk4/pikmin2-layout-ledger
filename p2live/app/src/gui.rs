@@ -32,6 +32,8 @@ pub struct App {
     saved_hint: Option<(f64, f64)>,
     /// the anchor / seed text box
     anchor_text: String,
+    /// the video position being dragged to (seconds)
+    seek_drag: Option<f64>,
 }
 
 enum Screen {
@@ -44,6 +46,8 @@ struct Wizard {
     cameras: Vec<String>,
     source: Option<SourceSpec>,
     video_path: String,
+    /// the "video file" choice is picked (its path may still be empty)
+    video_picked: bool,
     crop: Option<Crop>,
     /// the runner moved the crop: stop taking the detected one
     crop_edited: bool,
@@ -74,7 +78,7 @@ impl App {
         let engine = Engine::start(Box::new(move || ctx.request_repaint()));
         let settings = Settings::load();
         let overlay = server::start(engine.shared.clone(), settings.port);
-        let mut app = App { engine, settings, overlay, screen: Screen::Main, preview: None, layout: None, selected: None, toast: None, show_log: false, saved_hint: None, anchor_text: String::new() };
+        let mut app = App { engine, settings, overlay, screen: Screen::Main, preview: None, layout: None, selected: None, toast: None, show_log: false, saved_hint: None, anchor_text: String::new(), seek_drag: None };
         match app.settings.profile().cloned() {
             Some(p) => app.start_profile(&p),
             None => app.screen = Screen::Wizard(app.new_wizard(None)),
@@ -97,6 +101,7 @@ impl App {
         Wizard {
             step: 0,
             cameras: cams,
+            video_picked: matches!(source, Some(SourceSpec::Video { .. })),
             source,
             video_path,
             crop: p.map(|p| p.crop),
@@ -263,6 +268,9 @@ impl App {
             ui.add_space(4.0);
         });
         let status = self.engine.shared.status.lock().unwrap().clone();
+        if status.video_pos.is_some() {
+            egui::Panel::top("wvideo").show(ui, |ui| self.video_bar(ui, &status));
+        }
         let receiving = status.received_fps > 0.0;
         egui::Panel::bottom("nav").show(ui, |ui| {
             ui.add_space(6.0);
@@ -353,7 +361,8 @@ impl App {
                 for c in &w.cameras {
                     let spec = SourceSpec::Camera { name: c.clone() };
                     let label = if c.to_lowercase().contains("obs virtual camera") { format!("{c}  (recommended)") } else { c.clone() };
-                    if ui.radio(w.source.as_ref() == Some(&spec), label).clicked() {
+                    if ui.radio(!w.video_picked && w.source.as_ref() == Some(&spec), label).clicked() {
+                        w.video_picked = false;
                         pick = Some(spec);
                     }
                 }
@@ -364,16 +373,43 @@ impl App {
                     w.cameras = cameras();
                 }
                 ui.add_space(10.0);
-                let is_video = matches!(w.source, Some(SourceSpec::Video { .. }));
-                if ui.radio(is_video, "A video file (to try it out; needs ffmpeg)").clicked() && !w.video_path.trim().is_empty() {
-                    pick = Some(SourceSpec::Video { path: w.video_path.trim().trim_matches('"').to_string() });
+                let mut play = false;
+                if ui.radio(w.video_picked, "A video file or a YouTube link (a recorded run)").clicked() {
+                    w.video_picked = true;
+                    play = true;
+                }
+                // a file dropped on the window
+                if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
+                    w.video_path = p.to_string_lossy().to_string();
+                    w.video_picked = true;
+                    play = true;
                 }
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut w.video_path).hint_text("C:\\path\\to\\run.mp4").desired_width(240.0));
-                    if (ui.button("Play").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && !w.video_path.trim().is_empty() {
-                        pick = Some(SourceSpec::Video { path: w.video_path.trim().trim_matches('"').to_string() });
+                    let r = ui.add(egui::TextEdit::singleline(&mut w.video_path).hint_text("C:\\path\\to\\run.mp4 or https://youtu.be/…").desired_width(240.0));
+                    if w.video_picked && w.video_path.trim().is_empty() && !r.has_focus() {
+                        r.request_focus();
+                    }
+                    if ui.button("Browse…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Video", &VIDEO_EXT).pick_file() {
+                            w.video_path = p.to_string_lossy().to_string();
+                            w.video_picked = true;
+                            play = true;
+                        }
+                    }
+                    if ui.button("Play").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        w.video_picked = true;
+                        play = true;
                     }
                 });
+                if w.video_picked && w.video_path.trim().is_empty() {
+                    ui.label(RichText::new("Browse, drop a file on this window, or paste a path or a YouTube link.").weak());
+                }
+                if w.video_picked {
+                    ui.label(RichText::new("Needs ffmpeg; links also need yt-dlp.").weak().size(12.0));
+                }
+                if play && !w.video_path.trim().is_empty() {
+                    pick = Some(SourceSpec::Video { path: w.video_path.trim().trim_matches('"').to_string() });
+                }
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -384,8 +420,15 @@ impl App {
                     (None, true) => {
                         ui.colored_label(GOOD, format!("✔ {}×{}, {:.0} frames a second", status.w, status.h, status.received_fps));
                     }
+                    (None, false) if status.opening => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            let link = matches!(&w.source, Some(SourceSpec::Video { path }) if crate::capture::is_link(path));
+                            ui.label(if link { "Downloading the video… (a minute or two for a long run; kept for next time)" } else { "Opening… (a camera can take a few seconds; pick another input if it never answers)" });
+                        });
+                    }
                     (None, false) if w.source.is_some() => {
-                        ui.label("Opening… (the OBS Virtual Camera sends nothing until it is started in OBS)");
+                        ui.label("Open, but no frames yet. The OBS Virtual Camera sends nothing until it is started in OBS; a camera another program is using sends nothing either.");
                     }
                     _ => {}
                 }
@@ -622,7 +665,14 @@ impl App {
         // keep the run going (the check may already have found a seed)
         self.engine.send(Cmd::Detect(Some(detect_cfg(&p))));
         self.saved_hint = p.hint;
-        self.toast(format!("Saved profile \"{}\"", p.name));
+        if matches!(p.source, SourceSpec::Video { .. }) {
+            // the setup took a while of the video: read it from its start
+            self.engine.send(Cmd::NewRun);
+            self.engine.send(Cmd::VideoSeek(0.0));
+            self.toast(format!("Saved profile \"{}\"; the video starts again from its beginning", p.name));
+        } else {
+            self.toast(format!("Saved profile \"{}\"", p.name));
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -639,6 +689,19 @@ impl App {
             }
             if let Some(seed) = e.layout_seed {
                 if !e.cave.starts_with("CH") {
+                    // an extra (or missing) frame advance: the layouts of the RNG states next to this one
+                    if ui.small_button("◀").on_hover_text("The layout one RNG state earlier").clicked() {
+                        self.engine.send(Cmd::Nudge(e.key, -1));
+                    }
+                    if e.nudge != 0 {
+                        ui.label(RichText::new(format!("{:+}", e.nudge)).monospace().color(ACCENT)).on_hover_text("RNG states away from the seed that was read");
+                    }
+                    if ui.small_button("▶").on_hover_text("The layout one RNG state later").clicked() {
+                        self.engine.send(Cmd::Nudge(e.key, 1));
+                    }
+                    if e.nudge != 0 && ui.small_button("reset").clicked() {
+                        self.engine.send(Cmd::Nudge(e.key, -e.nudge));
+                    }
                     let is_anchor = *self.engine.shared.anchor.lock().unwrap() == Some(seed);
                     if !is_anchor
                         && ui
@@ -687,6 +750,19 @@ impl App {
                     self.keep_hint();
                     self.screen = Screen::Wizard(self.new_wizard(None));
                 }
+                if ui.button("Open video…").on_hover_text("Read the seeds of a recorded run: a video file, or a YouTube link pasted in the setup's first step").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Video", &VIDEO_EXT).pick_file() {
+                        self.keep_hint();
+                        let mut w = self.new_wizard(None);
+                        let spec = SourceSpec::Video { path: path.to_string_lossy().to_string() };
+                        w.video_path = path.to_string_lossy().to_string();
+                        w.video_picked = true;
+                        w.source = Some(spec.clone());
+                        self.preview = None;
+                        self.engine.send(Cmd::Source(Some(spec)));
+                        self.screen = Screen::Wizard(w);
+                    }
+                }
                 ui.separator();
                 if ui.button("New run").on_hover_text("Clear the sublevels so far (the next seed is not linked to the last one)").clicked() {
                     self.engine.send(Cmd::NewRun);
@@ -722,6 +798,9 @@ impl App {
                     ui.colored_label(WARN, e);
                 }
             });
+            if status.video_pos.is_some() {
+                self.video_bar(ui, &status);
+            }
             ui.add_space(4.0);
         });
 
@@ -734,7 +813,14 @@ impl App {
         let entries = self.engine.shared.entries.lock().unwrap().clone();
         egui::Panel::right("run").resizable(true).default_size(270.0).show(ui, |ui| {
             ui.add_space(4.0);
-            ui.label(RichText::new("This run").strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("This run").strong());
+                if !entries.is_empty() && ui.small_button("📋 Copy seeds").on_hover_text("Every sublevel and its seed, one a line").clicked() {
+                    let text: String = entries.iter().map(|e| format!("{}\t{}\n", e.sublevel_id().unwrap_or_else(|| e.cave.clone()), e.seed_text())).collect();
+                    ctx.copy_text(text);
+                    self.toast("Copied the run's seeds");
+                }
+            });
             egui::ScrollArea::vertical().max_height(ui.available_height() * 0.55).stick_to_bottom(true).show(ui, |ui| {
                 if entries.is_empty() {
                     ui.label(RichText::new("Sublevels show here as you enter them.").weak());
@@ -756,6 +842,8 @@ impl App {
                 let mut view = self.settings.profiles[i].view.clone();
                 ui.checkbox(&mut view.quick_glance, "QuickGlance (discs behind what matters)");
                 ui.checkbox(&mut view.pretty, "Pretty (floor pictures)");
+                ui.checkbox(&mut view.pod_angle, "Pod angle (an arrow for the way it faces)");
+                ui.checkbox(&mut view.pod_up, "Turn the layout so the pod faces up").on_hover_text("By quarter turns, as close to up as it gets");
                 if view != self.settings.profiles[i].view {
                     self.settings.profiles[i].view = view.clone();
                     self.save();
@@ -821,7 +909,61 @@ impl App {
     }
 }
 
+const VIDEO_EXT: [&str; 8] = ["mp4", "mkv", "mov", "webm", "avi", "flv", "ts", "m4v"];
+
+fn clock(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
 impl App {
+    /// A video source's controls: where it is, jumping back and ahead, and the speed.
+    fn video_bar(&mut self, ui: &mut egui::Ui, status: &crate::engine::Status) {
+        let Some(pos) = status.video_pos else { return };
+        let len = status.video_len.max(1.0);
+        ui.horizontal(|ui| {
+            let mut seek: Option<f64> = None;
+            for (label, d, tip) in [("⏮", f64::NEG_INFINITY, "From the start"), ("−5 m", -300.0, "Back 5 minutes"), ("−30 s", -30.0, "Back 30 seconds"), ("+30 s", 30.0, "Ahead 30 seconds"), ("+5 m", 300.0, "Ahead 5 minutes")] {
+                if ui.small_button(label).on_hover_text(tip).clicked() {
+                    seek = Some((pos + d).clamp(0.0, len - 1.0));
+                }
+            }
+            let mut v = self.seek_drag.unwrap_or(pos);
+            ui.spacing_mut().slider_width = (ui.available_width() - 330.0).max(120.0);
+            let r = ui.add(egui::Slider::new(&mut v, 0.0..=len).show_value(false));
+            if r.dragged() || r.changed() {
+                self.seek_drag = Some(v);
+            }
+            if self.seek_drag.is_some() && !r.dragged() {
+                seek = self.seek_drag.take();
+            }
+            ui.label(RichText::new(format!("{} / {}", clock(self.seek_drag.unwrap_or(pos)), clock(len))).monospace());
+            let mut speed = status.video_speed;
+            let name = |s: u32| match s {
+                0 => "as fast as possible".to_string(),
+                s => format!("{}×", s / 100),
+            };
+            egui::ComboBox::from_id_salt("vspeed").selected_text(name(speed)).width(130.0).show_ui(ui, |ui| {
+                for s in [100, 200, 400, 800, 0] {
+                    ui.selectable_value(&mut speed, s, name(s));
+                }
+            });
+            if speed != status.video_speed {
+                self.engine.send(Cmd::VideoSpeed(speed));
+            }
+            if status.video_ended {
+                ui.colored_label(ACCENT, "end of the video");
+            } else if status.opening {
+                ui.spinner();
+            }
+            if let Some(s) = seek {
+                self.engine.send(Cmd::VideoSeek(s));
+            }
+        })
+        .response
+        .on_hover_text("Off 1×, every screen is read before the video moves on, so no seed is skipped; \"as fast as possible\" goes through a whole run.");
+    }
+
     fn story_anchor_ui(&mut self, ui: &mut egui::Ui, rng: Gen) {
         let anchor = *self.engine.shared.anchor.lock().unwrap();
         ui.horizontal_wrapped(|ui| {
@@ -859,6 +1001,19 @@ impl App {
 
         egui::Panel::right("levels").resizable(true).default_size(300.0).show(ui, |ui| {
             ui.add_space(4.0);
+            if !ch.rolls.is_empty() {
+                egui::CollapsingHeader::new(format!("Rolls read ({})", ch.rolls.len())).default_open(false).show(ui, |ui| {
+                    if ui.small_button("📋 Copy").clicked() {
+                        let text: String = ch.rolls.iter().map(|(f, e, d)| format!("{f}\t{}\t{d}\n", e.map(|e| ch.rng.hex(e)).unwrap_or_else(|| "-".into()))).collect();
+                        ctx.copy_text(text);
+                    }
+                    egui::ScrollArea::vertical().id_salt("rolls").max_height(140.0).stick_to_bottom(true).show(ui, |ui| {
+                        for (i, (_, e, d)) in ch.rolls.iter().enumerate() {
+                            ui.label(RichText::new(format!("{:>2}  {}  {d}", i + 1, e.map(|e| ch.rng.hex(e)).unwrap_or_else(|| "not read".into()))).monospace().size(12.0));
+                        }
+                    });
+                });
+            }
             ui.label(RichText::new(format!("Levels ({} played)", ch.run.played.len())).strong());
             ui.label(
                 RichText::new(if realtime { "Click a level to mark it played or not." } else { "Click: play (P) › ignore (I) › either (·). Played levels are X." })

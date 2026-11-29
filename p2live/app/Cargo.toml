@@ -23,6 +23,7 @@ cavegen3 = { git = "https://github.com/JHawk4/CaveGen3", rev = "803830375accdcbf
 rayon = "1"
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "links"] }
 tiny_http = "0.12"
+rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

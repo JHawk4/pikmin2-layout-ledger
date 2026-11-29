@@ -3,8 +3,11 @@
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use p2live::img::Gray;
 use serde::{Deserialize, Serialize};
@@ -91,6 +94,7 @@ impl SourceSpec {
     pub fn label(&self) -> String {
         match self {
             SourceSpec::Camera { name } => name.clone(),
+            SourceSpec::Video { path } if is_link(path) => format!("link: {path}"),
             SourceSpec::Video { path } => format!("video: {}", std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()),
         }
     }
@@ -106,12 +110,25 @@ pub fn cameras() -> Vec<String> {
     v
 }
 
+/// A video source's controls and progress, shared with its reader thread.
+pub struct VideoCtl {
+    /// playback speed in percent of real time; 0 = as fast as the detector takes the frames
+    pub speed: AtomicU32,
+    /// frames delivered since `start_s`
+    pub frames: AtomicU64,
+    pub start_s: f64,
+    pub duration_s: f64,
+    pub ended: AtomicBool,
+}
+
 /// A running source: frames arrive on `rx`; dropping it stops the source.
 pub struct Source {
     pub rx: Receiver<Frame>,
     pub fps: f64,
     pub w: usize,
     pub h: usize,
+    /// for a video file or link
+    pub video: Option<Arc<VideoCtl>>,
     _keep: Keep,
 }
 
@@ -137,41 +154,132 @@ impl Drop for Keep {
 const QUEUE: usize = 120;
 
 impl Source {
-    pub fn open(spec: &SourceSpec) -> Result<Source, String> {
-        let (tx, rx) = sync_channel(QUEUE);
+    /// Open a source; a video starts `start_s` seconds in, at `speed` percent (0 = flat out).
+    pub fn open_at(spec: &SourceSpec, start_s: f64, speed: u32) -> Result<Source, String> {
         match spec {
             #[cfg(windows)]
             SourceSpec::Camera { name } => {
+                let (tx, rx) = sync_channel(QUEUE);
                 let cam = crate::dshow::Camera::open(name, 720, tx)?;
-                Ok(Source { rx, fps: cam.fps, w: cam.w, h: cam.h, _keep: Keep::Camera(cam) })
+                Ok(Source { rx, fps: cam.fps, w: cam.w, h: cam.h, video: None, _keep: Keep::Camera(cam) })
             }
             #[cfg(not(windows))]
             SourceSpec::Camera { .. } => Err("cameras are only supported on Windows so far".into()),
-            SourceSpec::Video { path } => open_video(path, tx, rx),
+            SourceSpec::Video { path } => open_video(path, start_s, speed),
         }
+    }
+
+    pub fn open(spec: &SourceSpec) -> Result<Source, String> {
+        Self::open_at(spec, 0.0, 100)
     }
 }
 
-fn open_video(path: &str, tx: SyncSender<Frame>, rx: Receiver<Frame>) -> Result<Source, String> {
-    let info = p2live::video::probe(path).map_err(|e| format!("reading {path} (is ffmpeg installed?): {e}"))?;
+pub fn is_link(path: &str) -> bool {
+    path.starts_with("http://") || path.starts_with("https://")
+}
+
+fn no_window(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up from the GUI
+    }
+    c
+}
+
+/// Where downloaded videos are kept (they are reused the next time the same link is opened).
+pub fn video_cache() -> std::path::PathBuf {
+    std::env::temp_dir().join("p2live-videos")
+}
+
+/// A YouTube (or other yt-dlp) link, downloaded: a video-only stream of at most 480 lines, which
+/// is what the detector is tuned for. Streaming it is throttled to about twice real time; a
+/// download is many times faster, and the file can be jumped around in at once.
+fn resolve_link(url: &str) -> Result<String, String> {
+    let dir = video_cache();
+    let _ = std::fs::create_dir_all(&dir);
+    let out_tpl = dir.join("%(id)s.%(ext)s");
+    let mut tools: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(p) = std::env::var_os("P2LIVE_YTDLP") {
+        tools.push(p.into());
+    }
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("yt-dlp.exe"))) {
+        if d.is_file() {
+            tools.push(d);
+        }
+    }
+    tools.push("yt-dlp".into());
+    let mut last = String::new();
+    for t in tools {
+        let out = no_window(&mut Command::new(&t))
+            .args(["--no-playlist", "--no-progress", "-q", "--print", "after_move:filepath", "-f", "bv*[height<=480][vcodec^=avc1]/bv*[height<=480]/b[height<=480]/bv*/b", "-o"])
+            .arg(&out_tpl)
+            .arg(url)
+            .stdin(Stdio::null())
+            .output();
+        match out {
+            Ok(o) if o.status.success() => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if let Some(l) = text.lines().map(|l| l.trim()).find(|l| std::path::Path::new(l).is_file()) {
+                    return Ok(l.to_string());
+                }
+                last = "yt-dlp did not say where it put the video".into();
+            }
+            Ok(o) => last = String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("yt-dlp failed").to_string(),
+            Err(_) => last = "links need yt-dlp: install it (winget install yt-dlp.yt-dlp) or put yt-dlp.exe next to p2live-app.exe".into(),
+        }
+    }
+    Err(last)
+}
+
+fn open_video(path: &str, start_s: f64, speed: u32) -> Result<Source, String> {
+    let link = is_link(path);
+    let input = if link { resolve_link(path)? } else { path.to_string() };
+    let info = p2live::video::probe(&input).map_err(|e| format!("reading {path} (is ffmpeg installed?): {e}"))?;
     let (w, h) = (info.w, info.h);
-    let mut child = Command::new(std::env::var("P2LIVE_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()))
-        .args(["-v", "error", "-nostdin", "-re", "-stream_loop", "-1", "-i", path, "-an", "-vf", "scale=in_color_matrix=bt601", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("starting ffmpeg: {e}"))?;
+    if w == 0 || h == 0 {
+        return Err(format!("no video found in {path} (is ffmpeg installed?)"));
+    }
+    let duration_s = info.frames as f64 / info.fps.max(1.0);
+    let start_s = start_s.clamp(0.0, (duration_s - 1.0).max(0.0));
+    let mut cmd = Command::new(std::env::var("P2LIVE_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()));
+    cmd.args(["-v", "error", "-nostdin"]);
+    cmd.args(["-ss", &format!("{start_s:.3}"), "-i", &input, "-an", "-vf", "scale=in_color_matrix=bt601", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let mut child = no_window(&mut cmd).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("starting ffmpeg: {e}"))?;
     let mut out = child.stdout.take().unwrap();
+    let ctl = Arc::new(VideoCtl { speed: AtomicU32::new(speed), frames: AtomicU64::new(0), start_s, duration_s, ended: AtomicBool::new(false) });
+    let (tx, rx) = sync_channel(QUEUE);
+    let (c, fps) = (ctl.clone(), info.fps.max(1.0));
     let t = std::thread::spawn(move || {
+        // pacing: `since` frames were sent since `t0` at the current speed
+        let (mut t0, mut since, mut cur) = (Instant::now(), 0u64, speed);
         loop {
             let mut buf = vec![0u8; w * h * 3];
             if out.read_exact(&mut buf).is_err() {
+                c.ended.store(true, Ordering::SeqCst);
                 break;
             }
+            let sp = c.speed.load(Ordering::Relaxed);
+            if sp != cur {
+                (t0, since, cur) = (Instant::now(), 0, sp);
+            }
+            if sp > 0 {
+                let due = Duration::from_secs_f64(since as f64 / (fps * sp as f64 / 100.0));
+                let now = t0.elapsed();
+                if due > now {
+                    std::thread::sleep(due - now);
+                } else if now - due > Duration::from_secs(1) {
+                    // the detector fell behind: do not race to catch up
+                    (t0, since) = (Instant::now(), 0);
+                }
+            }
+            since += 1;
+            // blocks while the detector is busy: a video never drops frames
             if tx.send(Frame::from_rgb(w, h, buf)).is_err() {
                 break;
             }
+            c.frames.fetch_add(1, Ordering::Relaxed);
         }
     });
-    Ok(Source { rx, fps: info.fps, w, h, _keep: Keep::Video(child, Some(t)) })
+    Ok(Source { rx, fps: info.fps, w, h, video: Some(ctl), _keep: Keep::Video(child, Some(t)) })
 }

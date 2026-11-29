@@ -18,6 +18,7 @@
 //! - **Anchor:** a known RNG state before the next roll (the last roll's end, or one the user
 //!   enters). It lets an unreadable roll be found from a few digits, near the anchor.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use p2live::challenge::{blue_fraction, decode_screen_with, register, BLUE_MIN, Placement, RollResult, Screens, REG_MIN};
@@ -101,6 +102,11 @@ pub struct ChState {
     pub last_enter: Option<(Option<usize>, usize)>,
     /// the GUI made a new plan (a title loop): time it from the next fade
     pub want_fade: bool,
+    /// a video played off real time: rolls are read and plans made on the engine thread, so
+    /// none is skipped
+    pub sync: bool,
+    /// every results screen of the run: (its first frame, the roll's end, the totals shown)
+    pub rolls: Vec<(usize, Option<u64>, String)>,
 }
 
 impl ChState {
@@ -128,6 +134,8 @@ impl ChState {
             entered: false,
             last_enter: None,
             want_fade: false,
+            sync: false,
+            rolls: Vec::new(),
         }
     }
 
@@ -151,16 +159,14 @@ impl ChState {
 /// Make the plan from `end` on a worker (also used by the GUI: an entered seed, a title loop).
 pub fn spawn_plan(st: &Arc<Mutex<ChState>>, end: u64, title_loops: usize, repaint: &Arc<dyn Fn() + Send + Sync>) {
     let (st, repaint) = (st.clone(), repaint.clone());
-    let screen = {
+    let (screen, sync) = {
         let mut s = st.lock().unwrap();
         s.busy = Some("judging the levels…".into());
         s.title_loops = title_loops;
-        s.screens
+        (s.screens, s.sync)
     };
     repaint();
-    std::thread::Builder::new()
-        .name("plan".into())
-        .spawn(move || {
+    let job = move || {
             let (inp, run, cfg) = {
                 let s = st.lock().unwrap();
                 (PlanInput { mode: s.mode, rng: s.rng, end, title_loops }, s.run.clone(), s.settings.clone())
@@ -185,8 +191,12 @@ pub fn spawn_plan(st: &Arc<Mutex<ChState>>, end: u64, title_loops: usize, repain
             }
             drop(s);
             repaint();
-        })
-        .ok();
+    };
+    if sync {
+        job();
+    } else {
+        std::thread::Builder::new().name("plan".into()).spawn(job).ok();
+    }
 }
 
 /// Decode a results screen, near `anchor` when the roll alone does not give its state.
@@ -225,10 +235,16 @@ pub struct ChPipe {
     fade_start: Option<usize>,
     /// where the last results screen ended
     real_end: Option<usize>,
+    /// read rolls on this thread (a video off real time)
+    pub sync: bool,
+    /// the current screen's roll read: 0 none yet or running, 1 read, 2 failed
+    roll_state: Arc<AtomicU8>,
 }
 
 /// Blue frames before a run counts as a results screen.
 const REAL_SCREEN: usize = 15;
+/// The results panel's match for a blue run to count as a results screen.
+const GATE_MIN: f64 = 0.5;
 /// Game frames of title card before it counts as a level enter (CaveGen: 10).
 const ENTER_FRAMES: usize = 10;
 
@@ -312,8 +328,8 @@ pub fn probe(f: &Frame, c: Crop) -> String {
 }
 
 impl ChPipe {
-    pub fn new() -> Self {
-        ChPipe { screens: Screens::new(), hint: Arc::new(Mutex::new(None)), decoded: false, prev_band: None, static_run: 0, await_fade: false, black_last: None, fade_end: None, real: false, enter_run: 0, enter_last: None, rejected: false, gate: Arc::new(Mutex::new(None)), gate_busy: false, gate_tries: 0, cut_at: None, black_first: None, fade_start: None, real_end: None }
+    pub fn new(sync: bool) -> Self {
+        ChPipe { sync, roll_state: Arc::new(AtomicU8::new(0)), screens: Screens::new(), hint: Arc::new(Mutex::new(None)), decoded: false, prev_band: None, static_run: 0, await_fade: false, black_last: None, fade_end: None, real: false, enter_run: 0, enter_last: None, rejected: false, gate: Arc::new(Mutex::new(None)), gate_busy: false, gate_tries: 0, cut_at: None, black_first: None, fade_start: None, real_end: None }
     }
 
     /// One captured frame (capture index `idx`, `fps` capture frames a second).
@@ -328,6 +344,7 @@ impl ChPipe {
         let switch = {
             let mut s = st.lock().unwrap();
             s.fps = fps;
+            s.sync = self.sync;
             s.rng == Gen::Switch
         };
         let real_at = REAL_SCREEN * mult;
@@ -351,7 +368,9 @@ impl ChPipe {
         // screen; the short blue run after it is not a new one)
         let mut pass = false;
         if self.screens.active() && !self.real && !self.rejected && self.screens.so_far().len() >= real_at {
-            if !switch {
+            // GameCube's menus are not this blue, but other screens can be (12 such runs in one
+            // Wii U video): once the panel's place is known, every console's run must show it
+            if !switch && self.hint.lock().unwrap().is_none() {
                 pass = true;
             } else {
                 // Switch's level select is as blue as the results screen: the run must show the
@@ -380,8 +399,13 @@ impl ChPipe {
                             std::thread::spawn(move || {
                                 let known = *hint.lock().unwrap();
                                 let p = register(&g, known.as_ref());
-                                let ok = p.score >= REG_MIN;
-                                if ok {
+                                // (a real screen with effects over it can score under REG_MIN;
+                                // other blue screens score 0.15-0.25)
+                                let ok = p.score >= GATE_MIN;
+                                if std::env::var("P2LIVE_DEBUG").is_ok() {
+                                    eprintln!("    panel check: {:.2}", p.score);
+                                }
+                                if p.score >= REG_MIN {
                                     hint.lock().unwrap().get_or_insert(p);
                                 }
                                 *gate.lock().unwrap() = Some(ok);
@@ -418,6 +442,7 @@ impl ChPipe {
             s.entered = false;
             drop(s);
             self.decoded = false;
+            self.roll_state = Arc::new(AtomicU8::new(0));
             self.prev_band = None;
             self.static_run = 0;
             self.await_fade = false;
@@ -435,7 +460,8 @@ impl ChPipe {
                 if dbg {
                     eprintln!("[{idx}] results screen ends ({} frames, {}..{})", frames.len(), frames.first().map(|f| f.0).unwrap_or(0), frames.last().map(|f| f.0).unwrap_or(0));
                 }
-                if !self.decoded {
+                // (also when an early read failed: the whole screen may do better)
+                if !self.decoded || self.roll_state.load(Ordering::SeqCst) == 2 {
                     self.spawn(frames, st, repaint);
                 }
                 self.decoded = false;
@@ -461,7 +487,13 @@ impl ChPipe {
             let band = digit_band(f, crop);
             let still = self.prev_band.as_ref().is_some_and(|p| p.iter().zip(&band).all(|(a, b)| (*a as i16 - *b as i16).abs() < 10));
             self.static_run = if still { self.static_run + 1 } else { 0 };
+            // the digits moved again after a read that failed (it came before the roll, when
+            // the runner does not hold A): read again when they next stop
             self.prev_band = Some(band);
+            if !still && self.decoded && self.roll_state.load(Ordering::SeqCst) == 2 {
+                self.decoded = false;
+                self.roll_state.store(0, Ordering::SeqCst);
+            }
             let need = (0.8 * fps).round() as usize;
             if self.screens.so_far().len() >= (2.0 * fps) as usize && self.static_run >= need {
                 self.decoded = true;
@@ -574,11 +606,9 @@ impl ChPipe {
     }
 
     fn spawn(&mut self, frames: Vec<(usize, Gray)>, st: &Arc<Mutex<ChState>>, repaint: &Arc<dyn Fn() + Send + Sync>) {
-        let (st, repaint, hint) = (st.clone(), repaint.clone(), self.hint.clone());
+        let (st, repaint, hint, state) = (st.clone(), repaint.clone(), self.hint.clone(), self.roll_state.clone());
         st.lock().unwrap().busy = Some("reading the score roll…".into());
-        std::thread::Builder::new()
-            .name("challenge".into())
-            .spawn(move || {
+        let job = move || {
                 let h = *hint.lock().unwrap();
                 let (rng, anchor, screen) = {
                     let s = st.lock().unwrap();
@@ -592,6 +622,14 @@ impl ChPipe {
                 let mut s = st.lock().unwrap();
                 if s.screens != screen {
                     return; // a newer results screen came meanwhile
+                }
+                state.store(if res.as_ref().is_some_and(|r| r.end_state.is_some()) { 1 } else { 2 }, Ordering::SeqCst);
+                if let Some(r) = &res {
+                    let row = (r.first_frame, r.end_state, r.final_display.clone());
+                    match s.rolls.iter_mut().find(|x| x.0 == row.0) {
+                        Some(x) => *x = row,
+                        None => s.rolls.push(row),
+                    }
                 }
                 let Some(r) = res else {
                     s.busy = None;
@@ -621,8 +659,12 @@ impl ChPipe {
                 };
                 drop(s);
                 spawn_plan(&st, end, 0, &repaint);
-            })
-            .ok();
+        };
+        if self.sync {
+            job();
+        } else {
+            std::thread::Builder::new().name("challenge".into()).spawn(job).ok();
+        }
     }
 }
 

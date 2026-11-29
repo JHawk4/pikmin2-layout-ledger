@@ -9,6 +9,11 @@ cargo build --release --manifest-path p2live/app/Cargo.toml
 p2live/app/target/release/p2live-app.exe            # the window
 ```
 
+**As a standalone app:** `powershell -File p2live\app\package.ps1 -Out C:\some\folder` makes a
+folder with `p2live-app.exe` and CaveGen3's game data. Double-click the exe; no command line is
+needed. Settings are saved in that folder, so it can be copied to another PC. Video files need
+ffmpeg on PATH, and links need yt-dlp (`winget install yt-dlp.yt-dlp`).
+
 ## Using it
 
 1. **In OBS**, click Start Virtual Camera.
@@ -16,7 +21,8 @@ p2live/app/target/release/p2live-app.exe            # the window
    - Otherwise it sends the whole scene, and step 2 finds the game in it.
 2. **Run `p2live-app.exe`.** The first time, a four-step setup opens:
    1. **Input.** The OBS Virtual Camera is listed first. A capture card works too, when OBS is
-      not using it. A video file (needs ffmpeg) is for trying it out.
+      not using it. Or a recorded run: Browse for a video file, drop it on the window, or paste
+      a YouTube link (see **Recorded runs**).
    2. **Game picture.** It is found from what moves on screen while you play. Drag the corners to
       adjust.
    3. **Category** (Pay Off Debt, All Treasures or a Challenge Mode category), **console**
@@ -39,6 +45,34 @@ folder is not writable). Later starts go straight to the main view.
   Anchor. The next sublevels are searched just after it first, which is faster and needs fewer
   letters, and it moves along with each sure seed. A seed found that way says "near the anchor".
 
+- **◀ ▶ next to a seed** show the layout one RNG state earlier or later, for when the game took
+  an extra draw. The count shows beside the seed; "reset" goes back. Marking the seed right
+  (the anchor) uses the one shown.
+- **The layout picture** shows the pod's facing as an arrow and is turned by quarter turns so the
+  pod faces as close to up as it can. Both can be switched off under the run list. The icons
+  turn with the picture.
+
+## Recorded runs
+
+A video file or a YouTube link is an input like a camera, for reading the seeds of a past run
+and for testing. **Open video…** in the top bar starts a setup with a file.
+
+- **A bar under the top row** shows where the video is, with a slider and buttons to jump back
+  and ahead (start, ±30 s, ±5 min).
+- **Speed:** 1×, 2×, 4×, 8×, or "as fast as possible". Off 1×, every screen is read before the
+  video moves on, so nothing is skipped however slow the PC is.
+  - JackDraz's Pay Off Debt run: 57 minutes of video in 4 minutes, all 28 sublevels high
+    confidence.
+  - cmal04 (Challenge Mode, 56 minutes): 93 s; 29 of its 30 roll ends read, all equal to the
+    offline reader's. The 30th is the run's last screen, cut off by the video's end.
+- **Links** are downloaded first with yt-dlp (at most 480 lines), into the temp folder's
+  `p2live-videos`, and reused next time. Streaming is throttled to about twice real time.
+- **Finishing setup on a video** starts it again from the beginning, since the setup itself
+  takes a while of the video.
+- **Copy seeds** (story) and **Rolls read** (Challenge Mode) give the run's results as text.
+
+Jumping in the video starts the detector afresh (the sublevels found stay listed).
+
 ## Challenge Mode (attk, key, cmat, 700k)
 
 Pick a Challenge Mode category in setup; step 4 then waits for a results screen instead of a cave.
@@ -50,6 +84,13 @@ These modes are CaveGen's real-time manip (`Manip.java`, `Seed.java`), ported:
    - The panel is registered by template, so GC 4:3, Wii and Wii U 16:9 and any crop work.
    - Decoding starts as soon as the digits stop changing, and takes about 1.2 s once the panel's
      position is known. The position is found at the start of the first screen.
+   - **Without holding A:** the game only slows the screen down (`challengeResult2D.cpp`: A sets
+     the speed-up rate). The digits still roll every frame, so the reader has more frames, not
+     fewer. If a read comes before the roll starts and fails, it is tried again when the
+     digits next stop, and at the screen's end. Not checked on a video: every CMAL runner
+     mashes. A screen left up over 30 s is cut at 900 frames.
+   - **Other blue screens** are told from the results screen by matching its panel (real ones
+     score about 0.9, others under 0.3).
 2. **The plan.** Floor 1 of every level is generated and judged with CaveGen3 for the next seeds
    the level select can give. The first one is the roll's last draw + 1004: four menu draws, then
    1000 for the Pikmin dive. This checks out on cmal04, where Cryptic Cavern 1 = `0F129F12`.
@@ -147,6 +188,8 @@ p2live-app.exe --build-times p2live/app/data --samples 200000   # the shipped ta
 ```bash
 p2live challenge video.mp4 --out rolls.json                     # every results screen's roll
 p2live-app.exe --headless clip.mp4 --find 7 --run 25 --category key   # the plan, without the window
+p2live-app.exe --headless run.mp4 --find 15 --speed 0 --until-end --category key   # a whole run, flat out
+# also: --start S, --crop x0,y0,x1,y1, --speed 200, and a YouTube link in place of the file
 ```
 
 **Checked on CMAL videos:**
