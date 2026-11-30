@@ -266,9 +266,10 @@ pub fn search_fit_gen(g: Gen, f: &FitResult, max_out: usize) -> (Vec<Candidate>,
     let measured: Vec<usize> = (0..f.v.len()).filter(|&i| f.v[i].is_finite() && f.sigma[i].is_finite()).collect();
     // Switch: the search looks only where the true state can be (lattice::search64), so a fit
     // that has a seed finds it within a few thousand nodes; a box needing more has too few
-    // letters to name one state. At most one letter is left out (two would be 100+ searches).
+    // letters to name one state. A search still costs about 50 ms (GC: under 1), so one letter
+    // fewer is left out: none in the quick answer (a weak fit is chained instead), one after.
     let (nodes_all, nodes_out) = if g == Gen::Switch { (20_000, 20_000) } else { (500_000, 100_000) };
-    let max_out = if g == Gen::Switch { max_out.min(1) } else { max_out };
+    let max_out = if g == Gen::Switch { max_out.saturating_sub(1) } else { max_out };
     let attempt = |out: &[usize]| -> (Vec<Candidate>, Conf) {
         match lattice::search_gen(g, &f.v, &f.sigma, out, if out.is_empty() { nodes_all } else { nodes_out }) {
             Ok(c) => {

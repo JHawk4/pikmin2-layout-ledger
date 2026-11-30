@@ -29,27 +29,38 @@ fn dotf(a: &[f64], b: &[f64]) -> f64 {
 
 /// LLL-reduce integer rows (exact integer rows, floating Gram-Schmidt).
 pub fn lll(basis: &[Vec<i128>], delta: f64) -> Vec<Vec<i128>> {
+    lll_with(basis, delta, true)
+}
+
+/// `full`: redo the whole Gram-Schmidt after every swap (the GC search's numbers, kept bit for
+/// bit); otherwise only the rows the swap changes (several times faster in 16 dimensions).
+fn lll_with(basis: &[Vec<i128>], delta: f64, full: bool) -> Vec<Vec<i128>> {
     let mut b: Vec<Vec<i128>> = basis.to_vec();
     let n = b.len();
-    let gs = |b: &Vec<Vec<i128>>| -> (Vec<Vec<f64>>, Vec<f64>) {
-        let mut bs: Vec<Vec<f64>> = b.iter().map(|r| r.iter().map(|&x| x as f64).collect()).collect();
-        let mut mu = vec![vec![0.0; n]; n];
-        let mut nb = vec![0.0; n];
-        for i in 0..n {
+    let mut bs: Vec<Vec<f64>> = vec![Vec::new(); n];
+    let mut mu = vec![vec![0.0; n]; n];
+    let mut nb = vec![0.0; n];
+    // Gram-Schmidt of rows `from..`, from the exact rows (rows before `from` are unchanged by a
+    // swap at `from`, so their part is kept: the same numbers as a full pass, in the same order)
+    let gs = |b: &Vec<Vec<i128>>, from: usize, bs: &mut Vec<Vec<f64>>, mu: &mut Vec<Vec<f64>>, nb: &mut Vec<f64>| {
+        for i in from..n {
+            let bi: Vec<f64> = b[i].iter().map(|&x| x as f64).collect();
+            let mut v = bi.clone();
+            for j in 0..n {
+                mu[i][j] = 0.0;
+            }
             for j in 0..i {
-                let bi: Vec<f64> = b[i].iter().map(|&x| x as f64).collect();
                 mu[i][j] = if nb[j] != 0.0 { dotf(&bi, &bs[j]) / nb[j] } else { 0.0 };
                 let m = mu[i][j];
-                let (lo, hi) = bs.split_at_mut(i);
-                for (p, q) in hi[0].iter_mut().zip(lo[j].iter()) {
+                for (p, q) in v.iter_mut().zip(bs[j].iter()) {
                     *p -= m * q;
                 }
             }
-            nb[i] = dotf(&bs[i], &bs[i]);
+            nb[i] = dotf(&v, &v);
+            bs[i] = v;
         }
-        (mu, nb)
     };
-    let (mut mu, mut nb) = gs(&b);
+    gs(&b, 0, &mut bs, &mut mu, &mut nb);
     let mut k = 1;
     while k < n {
         for j in (0..k).rev() {
@@ -70,9 +81,7 @@ pub fn lll(basis: &[Vec<i128>], delta: f64) -> Vec<Vec<i128>> {
             k += 1;
         } else {
             b.swap(k, k - 1);
-            let r = gs(&b);
-            mu = r.0;
-            nb = r.1;
+            gs(&b, if full { 0 } else { k - 1 }, &mut bs, &mut mu, &mut nb);
             k = (k - 1).max(1);
         }
     }
@@ -81,7 +90,7 @@ pub fn lll(basis: &[Vec<i128>], delta: f64) -> Vec<Vec<i128>> {
 
 /// All lattice points p (lattice spanned by `gens`) with lo <= p <= hi, or None past `max_nodes`.
 pub fn box_points(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes: usize) -> Option<Vec<Vec<i128>>> {
-    box_points_within(gens, lo, hi, max_nodes, None)
+    box_points_radii(gens, lo, hi, max_nodes, &[None], true)
 }
 
 /// box_points, enumerating only a ball of squared radius `r2_units` times the largest scaled
@@ -89,13 +98,16 @@ pub fn box_points(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes: usize
 /// units). In many dimensions the whole-box ball holds thousands of times more lattice points
 /// than the box; a caller that knows how far from the centre the wanted point can be (a few
 /// sigma per coordinate) saves that factor.
-pub fn box_points_within(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes: usize, r2_units: Option<f64>) -> Option<Vec<Vec<i128>>> {
+///
+/// The radii are tried in turn on one reduced basis, each with `max_nodes`; the first that
+/// gives points wins (None when none does and the last ran out of nodes).
+pub fn box_points_radii(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes: usize, radii: &[Option<f64>], full_gs: bool) -> Option<Vec<Vec<i128>>> {
     let n = lo.len();
     let half: Vec<f64> = lo.iter().zip(hi).map(|(&l, &h)| (h - l) as f64 / 2.0).collect();
     let wmax = half.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let k: Vec<i128> = half.iter().map(|&h| (pyround(wmax / h.max(1.0)) as i128).max(1)).collect();
     let scaled: Vec<Vec<i128>> = gens.iter().map(|r| r.iter().zip(&k).map(|(x, kj)| x * kj).collect()).collect();
-    let red = lll(&scaled, 0.99);
+    let red = lll_with(&scaled, 0.99, full_gs);
     let basis: Vec<Vec<i128>> = red.iter().map(|r| r.iter().zip(&k).map(|(x, kj)| x.div_euclid(*kj)).collect()).collect();
     let bf: Vec<Vec<f64>> = red.iter().map(|r| r.iter().map(|&x| x as f64).collect()).collect();
     let mut bs: Vec<Vec<f64>> = Vec::new();
@@ -115,7 +127,7 @@ pub fn box_points_within(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes
     }
     let center: Vec<f64> = lo.iter().zip(hi).zip(&k).map(|((&l, &h), &kj)| (l + h) as f64 / 2.0 * kj as f64).collect();
     let tau: Vec<f64> = (0..n).map(|i| dotf(&center, &bs[i]) / nb[i]).collect();
-    let r2 = match r2_units {
+    let r2_of = |r2_units: Option<f64>| match r2_units {
         Some(u) => half.iter().zip(&k).map(|(h, &kj)| (h * kj as f64).powi(2)).fold(0.0, f64::max) * u + 1.0,
         None => half.iter().zip(&k).map(|(h, &kj)| (h * kj as f64).powi(2)).sum::<f64>() * (1.0 + 1e-9) + 1.0,
     };
@@ -157,8 +169,15 @@ pub fn box_points_within(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes
         }
         true
     }
-    let mut st = St { n, mu: &mu, nb: &nb, tau: &tau, basis: &basis, lo, hi, coef: vec![0; n], nodes: 0, max_nodes, out: Vec::new() };
-    if rec(&mut st, n - 1, r2) { Some(st.out) } else { None }
+    let mut last = None;
+    for &r in radii {
+        let mut st = St { n, mu: &mu, nb: &nb, tau: &tau, basis: &basis, lo, hi, coef: vec![0; n], nodes: 0, max_nodes, out: Vec::new() };
+        last = if rec(&mut st, n - 1, r2_of(r)) { Some(st.out) } else { None };
+        if last.as_ref().is_some_and(|p| !p.is_empty()) {
+            break;
+        }
+    }
+    last
 }
 
 pub struct SearchError;
@@ -283,13 +302,10 @@ fn search64(v: &[f64], sigma: &[f64], measured: &[usize], k_tol: f64, max_bias: 
     let dof = others.len() as f64;
     let chi = dof * (1.0 - 2.0 / (9.0 * dof) + 3.5 * (2.0 / (9.0 * dof)).sqrt()).powi(3);
     let tight = (1.0 + chi / (k_tol * k_tol)) * 1.1;
-    let pts = match box_points_within(&gens, &lo, &hi, max_nodes, Some(tight)) {
+    // then the whole box (rarely affordable: its ball holds thousands of times more points)
+    let pts = match box_points_radii(&gens, &lo, &hi, max_nodes, &[Some(tight), None], false) {
         Some(p) if !p.is_empty() => p,
-        // the whole box (rarely affordable: its ball holds thousands of times more points)
-        _ => match box_points(&gens, &lo, &hi, max_nodes) {
-            Some(p) if !p.is_empty() => p,
-            _ => return Ok(Vec::new()),
-        },
+        _ => return Ok(Vec::new()),
     };
     let mut states: Vec<u64> = pts.iter().map(|p| p[0].rem_euclid(m64) as u64).collect();
     states.sort();
@@ -497,5 +513,18 @@ mod tests {
             let c = search_gen(g, &v, &sig, &[], 2_000_000).ok().unwrap();
             assert_eq!(c[0].letter_seed, seed, "trial {trial}");
         }
+    }
+
+    // Hole of Beasts 1 of the same run: 12 letters, so the 4-sigma box holds dozens of chance
+    // states and the whole-box ball too many to walk; the true state is near the centre.
+    const HOB1V: [Option<f64>; 14] = [Some(3.733403), Some(1.00226), Some(0.068921), Some(3.389623), None, Some(1.118402), Some(4.783059), None, Some(0.95147), Some(0.393641), Some(2.692013), Some(2.891912), Some(1.228853), Some(0.234733)];
+    const HOB1S: [Option<f64>; 14] = [Some(0.014937), Some(0.017758), Some(0.019391), Some(0.014937), None, Some(0.017758), Some(0.014612), None, Some(0.017758), Some(0.017413), Some(0.015426), Some(0.015774), Some(0.018204), Some(0.018945)];
+
+    #[test]
+    fn switch_twelve_letters_within_a_small_budget() {
+        let t = std::time::Instant::now();
+        let c = search_gen(Gen::Switch, &arr(&HOB1V), &arr(&HOB1S), &[], 20_000).ok().unwrap();
+        eprintln!("HoB-1: {} candidates in {:?}: {:?}", c.len(), t.elapsed(), c.iter().map(|x| (format!("{:016X}", x.letter_seed), x.score)).collect::<Vec<_>>());
+        assert_eq!(c[0].letter_seed, 0x526C79EF1049C574);
     }
 }
