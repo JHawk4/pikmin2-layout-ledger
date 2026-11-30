@@ -23,6 +23,7 @@ mod engine;
 mod feed;
 mod rng;
 mod gui;
+mod i18n;
 mod manip;
 mod server;
 mod settings;

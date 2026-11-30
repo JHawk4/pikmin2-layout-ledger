@@ -164,7 +164,7 @@ pub fn spawn_plan(st: &Arc<Mutex<ChState>>, end: u64, title_loops: usize, repain
     let (st, repaint) = (st.clone(), repaint.clone());
     let (screen, sync) = {
         let mut s = st.lock().unwrap();
-        s.busy = Some("judging the levels…".into());
+        s.busy = Some(crate::i18n::tr!("judging the levels…", "ステージを評価中…").into());
         s.title_loops = title_loops;
         (s.screens, s.sync)
     };
@@ -620,7 +620,7 @@ impl ChPipe {
 
     fn spawn(&mut self, frames: Vec<(usize, Gray)>, st: &Arc<Mutex<ChState>>, repaint: &Arc<dyn Fn() + Send + Sync>) {
         let (st, repaint, hint, state) = (st.clone(), repaint.clone(), self.hint.clone(), self.roll_state.clone());
-        st.lock().unwrap().busy = Some("reading the score roll…".into());
+        st.lock().unwrap().busy = Some(crate::i18n::tr!("reading the score roll…", "スコアの回転を読み取り中…").into());
         let job = move || {
                 let h = *hint.lock().unwrap();
                 let (rng, anchor, screen) = {
@@ -646,7 +646,13 @@ impl ChPipe {
                 }
                 let Some(r) = res else {
                     s.busy = None;
-                    s.error = Some("could not find the score panel on this results screen: check the game picture in Setup (it must be the game alone, no borders)".into());
+                    s.error = Some(
+                        crate::i18n::tr!(
+                            "could not find the score panel on this results screen: check the game picture in Setup (it must be the game alone, no borders)",
+                            "この結果画面でスコア表示が見つかりません。セットアップでゲーム画面の範囲を確認してください（枠なしでゲーム画面だけにします）"
+                        )
+                        .into(),
+                    );
                     drop(s);
                     repaint();
                     return;
@@ -666,7 +672,13 @@ impl ChPipe {
                 s.error = None;
                 let Some(end) = end else {
                     s.busy = None;
-                    s.error = Some("could not read the roll (no seed for this screen): enter the seed by hand, or wait for the next screen".into());
+                    s.error = Some(
+                        crate::i18n::tr!(
+                            "could not read the roll (no seed for this screen): enter the seed by hand, or wait for the next screen",
+                            "スコアの回転を読み取れませんでした（この画面のシードなし）。シードを手入力するか、次の結果画面を待ってください"
+                        )
+                        .into(),
+                    );
                     drop(s);
                     repaint();
                     return;

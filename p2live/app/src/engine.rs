@@ -267,7 +267,7 @@ fn render_thread(shared: Arc<Shared>, rx: Receiver<RenderJob>, repaint: Arc<dyn 
     let mut painter = match cavegen3_cli::Painter::new(&cavegen_data()) {
         Ok(p) => p,
         Err(e) => {
-            *shared.cavegen.lock().unwrap() = Err(format!("CaveGen3 data not found ({e}); layouts will not be drawn"));
+            *shared.cavegen.lock().unwrap() = Err(crate::i18n::trf!("CaveGen3 data not found ({e}); layouts will not be drawn", "CaveGen3 のデータが見つかりません（{e}）。地形は表示されません"));
             return;
         }
     };
@@ -607,7 +607,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
                     st.video_ended = true;
                     st.received_fps = 0.0;
                 } else {
-                    st.error = Some("the source stopped".into());
+                    st.error = Some(crate::i18n::tr!("the source stopped", "入力が止まりました").into());
                 }
                 drop(st);
                 repaint();

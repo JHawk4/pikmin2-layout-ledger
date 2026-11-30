@@ -251,10 +251,10 @@ impl ChMode {
     }
     pub fn label(self) -> &'static str {
         match self {
-            ChMode::Attk => "Challenge: score attack (attk)",
-            ChMode::Key => "Challenge: all levels, key (key)",
-            ChMode::Cmat => "Challenge: all levels, treasures (cmat)",
-            ChMode::K700 => "Challenge: 700k",
+            ChMode::Attk => crate::i18n::tr!("Challenge: score attack (attk)", "チャレンジ：スコアアタック (attk)"),
+            ChMode::Key => crate::i18n::tr!("Challenge: all levels, key (key)", "チャレンジ：全ステージ・鍵 (key)"),
+            ChMode::Cmat => crate::i18n::tr!("Challenge: all levels, treasures (cmat)", "チャレンジ：全ステージ・全お宝 (cmat)"),
+            ChMode::K700 => crate::i18n::tr!("Challenge: 700k", "チャレンジ：700k"),
         }
     }
 }
@@ -435,7 +435,7 @@ fn game() -> Option<&'static GameData> {
 
 /// Judge floor 1 of every level for `n` seeds from `first`: (level, i) -> (score, no key).
 fn judge_all(g: Gen, first: u64, n: usize, kind: &str) -> Result<HashMap<(usize, usize), (f64, bool)>, String> {
-    let data = game().ok_or("CaveGen3 data not found")?;
+    let data = game().ok_or(crate::i18n::tr!("CaveGen3 data not found", "CaveGen3 のデータが見つかりません"))?;
     let jt: JudgeType = kind.parse()?;
     let jc: JudgeType = "cmat".parse()?;
     let jobs: Vec<(usize, usize)> = (1..=30).flat_map(|l| (0..n).map(move |i| (l, i))).collect();

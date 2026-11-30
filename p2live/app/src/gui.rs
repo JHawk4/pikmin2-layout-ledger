@@ -9,6 +9,7 @@ use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, RichText, Sense, Strok
 
 use crate::capture::{cameras, Crop, SourceSpec};
 use crate::engine::{Cmd, DetectCfg, Engine, Entry};
+use crate::i18n::{self, tr, trf, UiLang};
 use crate::rng::Gen;
 use crate::server::{self, Overlay};
 use crate::settings::{Category, Language, LayoutView, Profile, Settings};
@@ -62,6 +63,8 @@ struct Wizard {
     category: Category,
     language: Language,
     console: Gen,
+    /// the interface's language (applies at once)
+    ui_lang: UiLang,
     name: String,
     /// editing this profile (else a new one)
     editing: Option<usize>,
@@ -117,6 +120,8 @@ impl App {
             category: p.map(|p| p.category).unwrap_or(Category::Pod),
             language: p.map(|p| p.language).unwrap_or(Language::Auto),
             console: p.map(|p| p.console).unwrap_or_default(),
+            // a new profile starts in the language in use
+            ui_lang: p.map(|p| p.ui_lang).unwrap_or_else(i18n::get),
             name: p.map(|p| p.name.clone()).unwrap_or_default(),
             editing,
             drag: None,
@@ -125,6 +130,7 @@ impl App {
     }
 
     fn start_profile(&mut self, p: &Profile) {
+        i18n::set(p.ui_lang);
         self.engine.send(Cmd::Source(Some(p.source.clone())));
         self.engine.send(Cmd::Crop(Some(p.crop)));
         self.engine.send(Cmd::Detect(Some(detect_cfg(p))));
@@ -139,7 +145,7 @@ impl App {
     fn save(&mut self) {
         match self.settings.save() {
             Ok(_) => {}
-            Err(e) => self.toast(format!("could not save the settings: {e}")),
+            Err(e) => self.toast(trf!("could not save the settings: {e}", "設定を保存できませんでした: {e}")),
         }
     }
 
@@ -223,6 +229,11 @@ impl eframe::App for App {
             Screen::Wizard(w) => Some(w),
             Screen::Main => None,
         };
+        // the interface's language: the setup's choice while it is open, else the profile's
+        i18n::set(match &wizard {
+            Some(w) => w.ui_lang,
+            None => self.settings.profile().map(|p| p.ui_lang).unwrap_or_else(i18n::get),
+        });
         match wizard.as_mut() {
             Some(w) => {
                 if self.wizard_ui(ui, &ctx, w) {
@@ -260,17 +271,17 @@ impl App {
 
     /// Returns true when finished (or cancelled).
     fn wizard_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, w: &mut Wizard) -> bool {
-        const STEPS: [&str; 4] = ["Input", "Game picture", "Category", "Check"];
+        let steps: [&str; 4] = [tr!("Input", "入力"), tr!("Game picture", "ゲーム画面"), tr!("Category", "カテゴリー"), tr!("Check", "確認")];
         let mut done = false;
         egui::Panel::top("steps").show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("Setup");
+                ui.heading(tr!("Setup", "セットアップ"));
                 ui.add_space(20.0);
-                for (i, s) in STEPS.iter().enumerate() {
+                for (i, s) in steps.iter().enumerate() {
                     let text = RichText::new(format!("{}. {s}", i + 1)).size(15.0);
                     ui.label(if i == w.step { text.strong().color(ACCENT) } else if i < w.step { text.color(GOOD) } else { text.weak() });
-                    if i + 1 < STEPS.len() {
+                    if i + 1 < steps.len() {
                         ui.label(RichText::new("›").weak());
                     }
                 }
@@ -285,13 +296,13 @@ impl App {
         egui::Panel::bottom("nav").show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if w.step > 0 && ui.button("‹ Back").clicked() {
+                if w.step > 0 && ui.button(tr!("‹ Back", "‹ 戻る")).clicked() {
                     w.step -= 1;
                     if w.step < 3 {
                         self.engine.send(Cmd::Detect(None));
                     }
                 }
-                if self.settings.profile().is_some() && ui.button("Cancel").clicked() {
+                if self.settings.profile().is_some() && ui.button(tr!("Cancel", "キャンセル")).clicked() {
                     if let Some(p) = self.settings.profile().cloned() {
                         self.engine.send(Cmd::FindFeed(false));
                         self.start_profile(&p);
@@ -300,10 +311,10 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (label, ok) = match w.step {
-                        0 => ("Next ›", receiving),
-                        1 => ("Next ›", w.crop.is_some()),
-                        2 => ("Next ›", true),
-                        _ => ("Finish", true),
+                        0 => (tr!("Next ›", "次へ ›"), receiving),
+                        1 => (tr!("Next ›", "次へ ›"), w.crop.is_some()),
+                        2 => (tr!("Next ›", "次へ ›"), true),
+                        _ => (tr!("Finish", "完了"), true),
                     };
                     let b = ui.add_enabled(ok, egui::Button::new(RichText::new(label).size(16.0).strong()).min_size(Vec2::new(110.0, 30.0)));
                     if b.clicked() {
@@ -340,8 +351,8 @@ impl App {
                     if !ok {
                         ui.label(
                             RichText::new(match w.step {
-                                0 => "waiting for frames from the input…",
-                                _ => "waiting for the game picture…",
+                                0 => tr!("waiting for frames from the input…", "入力からの映像を待っています…"),
+                                _ => tr!("waiting for the game picture…", "ゲーム画面の検出を待っています…"),
                             })
                             .weak(),
                         );
@@ -362,9 +373,23 @@ impl App {
     }
 
     fn step_input(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, w: &mut Wizard, status: &crate::engine::Status) {
-        ui.label(RichText::new("Where does the game picture come from?").size(18.0));
+        // the interface's language comes first: it applies at once
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Language / 言語").strong());
+            for l in UiLang::ALL {
+                ui.radio_value(&mut w.ui_lang, l, l.label());
+            }
+            if w.ui_lang == UiLang::Ja && !i18n::ja_font() {
+                ui.colored_label(WARN, "No Japanese font was found on this system. / このシステムに日本語フォントが見つかりません。");
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new(tr!("Where does the game picture come from?", "ゲームの映像はどこから取り込みますか？")).size(18.0));
         ui.add_space(4.0);
-        ui.label("In OBS, click Start Virtual Camera (in Controls). The OBS Virtual Camera then shows here like a webcam. A capture card works too, when OBS is not using it.");
+        ui.label(tr!(
+            "In OBS, click Start Virtual Camera (in Controls). The OBS Virtual Camera then shows here like a webcam. A capture card works too, when OBS is not using it.",
+            "OBS の「コントロール」で「仮想カメラ開始」を押してください。OBS の仮想カメラが Web カメラのようにここに表示されます。OBS が使用中でなければ、キャプチャーボードも使えます。"
+        ));
         ui.add_space(8.0);
         let mut pick: Option<SourceSpec> = None;
         ui.horizontal(|ui| {
@@ -372,22 +397,22 @@ impl App {
                 ui.set_width(330.0);
                 for c in &w.cameras {
                     let spec = SourceSpec::Camera { name: c.clone() };
-                    let label = if c.to_lowercase().contains("obs virtual camera") { format!("{c}  (recommended)") } else { c.clone() };
+                    let label = if c.to_lowercase().contains("obs virtual camera") { trf!("{c}  (recommended)", "{c}  （おすすめ）") } else { c.clone() };
                     if ui.radio(!w.video_picked && w.source.as_ref() == Some(&spec), label).clicked() {
                         w.video_picked = false;
                         pick = Some(spec);
                     }
                 }
                 if w.cameras.is_empty() {
-                    ui.colored_label(WARN, "No cameras found. Start the OBS Virtual Camera, then Refresh.");
+                    ui.colored_label(WARN, tr!("No cameras found. Start the OBS Virtual Camera, then Refresh.", "カメラが見つかりません。OBS の仮想カメラを開始してから「更新」を押してください。"));
                 }
-                if ui.button("⟳ Refresh").clicked() {
+                if ui.button(tr!("⟳ Refresh", "⟳ 更新")).clicked() {
                     w.cameras = cameras();
                 }
                 ui.add_space(10.0);
                 let mut play = false;
                 let mut focus_path = false;
-                if ui.radio(w.video_picked, "A video file or a YouTube link (a recorded run)").clicked() {
+                if ui.radio(w.video_picked, tr!("A video file or a YouTube link (a recorded run)", "動画ファイルまたは YouTube のリンク（録画）")).clicked() {
                     w.video_picked = true;
                     play = true;
                     focus_path = w.video_path.trim().is_empty();
@@ -399,32 +424,38 @@ impl App {
                     play = true;
                 }
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut w.video_path).hint_text("C:\\path\\to\\run.mp4 or https://youtu.be/…").desired_width(240.0));
+                    let r = ui.add(egui::TextEdit::singleline(&mut w.video_path).hint_text(tr!("C:\\path\\to\\run.mp4 or https://youtu.be/…", "C:\\path\\to\\run.mp4 または https://youtu.be/…")).desired_width(240.0));
                     if focus_path {
                         r.request_focus();
                     }
-                    if ui.button("Browse…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().add_filter("Video", &VIDEO_EXT).pick_file() {
+                    if ui.button(tr!("Browse…", "参照…")).clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter(tr!("Video", "動画"), &VIDEO_EXT).pick_file() {
                             w.video_path = p.to_string_lossy().to_string();
                             w.video_picked = true;
                             play = true;
                         }
                     }
-                    if ui.button("Play").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    if ui.button(tr!("Play", "再生")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                         w.video_picked = true;
                         play = true;
                     }
                 });
                 if w.video_picked && w.video_path.trim().is_empty() {
-                    ui.label(RichText::new("Browse, drop a file on this window, or paste a path or a YouTube link.").weak());
+                    ui.label(RichText::new(tr!("Browse, drop a file on this window, or paste a path or a YouTube link.", "「参照」で選ぶか、ファイルをこのウィンドウにドロップするか、パスや YouTube のリンクを貼り付けてください。")).weak());
                 }
                 if w.video_picked && !have_ffmpeg() {
-                    ui.colored_label(WARN, "ffmpeg was not found. Videos need it: install it (in a terminal: winget install Gyan.FFmpeg), then start Layout Lens again.");
-                    if ui.small_button("Copy the install command").clicked() {
+                    ui.colored_label(
+                        WARN,
+                        tr!(
+                            "ffmpeg was not found. Videos need it: install it (in a terminal: winget install Gyan.FFmpeg), then start Layout Lens again.",
+                            "ffmpeg が見つかりません。動画の読み込みに必要です。インストールしてから（ターミナルで: winget install Gyan.FFmpeg）、Layout Lens を起動し直してください。"
+                        ),
+                    );
+                    if ui.small_button(tr!("Copy the install command", "インストール用コマンドをコピー")).clicked() {
                         ctx.copy_text("winget install Gyan.FFmpeg".into());
                     }
                 } else if w.video_picked {
-                    ui.label(RichText::new("Links also need yt-dlp (winget install yt-dlp.yt-dlp).").weak().size(12.0));
+                    ui.label(RichText::new(tr!("Links also need yt-dlp (winget install yt-dlp.yt-dlp).", "リンクには yt-dlp も必要です（winget install yt-dlp.yt-dlp）。")).weak().size(12.0));
                 }
                 if play && !w.video_path.trim().is_empty() {
                     pick = Some(SourceSpec::Video { path: w.video_path.trim().trim_matches('"').to_string() });
@@ -437,17 +468,24 @@ impl App {
                         ui.colored_label(WARN, e);
                     }
                     (None, true) => {
-                        ui.colored_label(GOOD, format!("✔ {}×{}, {:.0} frames a second", status.w, status.h, status.received_fps));
+                        ui.colored_label(GOOD, trf!("✔ {}×{}, {:.0} frames a second", "✔ {}×{}、毎秒 {:.0} フレーム", status.w, status.h, status.received_fps));
                     }
                     (None, false) if status.opening => {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             let link = matches!(&w.source, Some(SourceSpec::Video { path }) if crate::capture::is_link(path));
-                            ui.label(if link { "Downloading the video… (a minute or two for a long run; kept for next time)" } else { "Opening… (a camera can take a few seconds; pick another input if it never answers)" });
+                            ui.label(if link {
+                                tr!("Downloading the video… (a minute or two for a long run; kept for next time)", "動画をダウンロード中…（長い動画は 1〜2 分かかります。次回からは保存済みのものを使います）")
+                            } else {
+                                tr!("Opening… (a camera can take a few seconds; pick another input if it never answers)", "開いています…（カメラは数秒かかることがあります。反応がなければ別の入力を選んでください）")
+                            });
                         });
                     }
                     (None, false) if w.source.is_some() => {
-                        ui.label("Open, but no frames yet. The OBS Virtual Camera sends nothing until it is started in OBS; a camera another program is using sends nothing either.");
+                        ui.label(tr!(
+                            "Open, but no frames yet. The OBS Virtual Camera sends nothing until it is started in OBS; a camera another program is using sends nothing either.",
+                            "開きましたが、まだ映像が届いていません。OBS の仮想カメラは OBS 側で開始するまで何も送りません。他のソフトが使用中のカメラも同じです。"
+                        ));
                     }
                     _ => {}
                 }
@@ -475,22 +513,22 @@ impl App {
                 w.crop = Some(c);
             }
         }
-        ui.label(RichText::new("Where is the game in the picture?").size(18.0));
+        ui.label(RichText::new(tr!("Where is the game in the picture?", "映像のどこがゲーム画面ですか？")).size(18.0));
         ui.horizontal_wrapped(|ui| {
             if w.crop_edited {
-                ui.label("Drag the corners or the box to fit the game picture exactly (no borders, no timer).");
+                ui.label(tr!("Drag the corners or the box to fit the game picture exactly (no borders, no timer).", "角や枠をドラッグして、ゲーム画面にぴったり合わせてください（余白やタイマーを含めない）。"));
             } else if found.is_some() {
-                ui.colored_label(GOOD, format!("✔ Found from what moves on screen ({samples} samples). Play for a bit and it gets more exact; drag to adjust."));
+                ui.colored_label(GOOD, trf!("✔ Found from what moves on screen ({samples} samples). Play for a bit and it gets more exact; drag to adjust.", "✔ 画面内の動きから検出しました（{samples} サンプル）。少しプレイすると精度が上がります。ドラッグで調整できます。"));
             } else {
-                ui.label(format!("Play the game for a few seconds: the part that moves is the game ({samples} samples)…"));
+                ui.label(trf!("Play the game for a few seconds: the part that moves is the game ({samples} samples)…", "数秒間ゲームをプレイしてください。動いている部分をゲーム画面として検出します（{samples} サンプル）…"));
             }
         });
         ui.horizontal(|ui| {
-            if ui.button("Use the whole picture").clicked() {
+            if ui.button(tr!("Use the whole picture", "映像全体を使う")).clicked() {
                 w.crop = Some(Crop::full(w.frame_size.0, w.frame_size.1));
                 w.crop_edited = true;
             }
-            if ui.button("Detect again").clicked() {
+            if ui.button(tr!("Detect again", "もう一度検出")).clicked() {
                 w.crop_edited = false;
                 w.crop = None;
                 self.engine.send(Cmd::FindFeed(true));
@@ -500,7 +538,7 @@ impl App {
             }
         });
         let Some((tex, size)) = self.preview_texture(ctx) else {
-            ui.label("No picture from the input.");
+            ui.label(tr!("No picture from the input.", "入力から映像が届いていません。"));
             return;
         };
         let avail = Rect::from_min_size(ui.cursor().min, ui.available_size());
@@ -581,21 +619,24 @@ impl App {
 
     fn step_check(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, w: &mut Wizard, status: &crate::engine::Status) {
         if w.category.challenge().is_some() {
-            ui.label(RichText::new("Finish any challenge level").size(18.0));
-            ui.label("When the results screen's score digits stop rolling, the RNG state read from them shows here. You can also finish now and check later.");
+            ui.label(RichText::new(tr!("Finish any challenge level", "チャレンジモードのステージを 1 つクリアしてください")).size(18.0));
+            ui.label(tr!(
+                "When the results screen's score digits stop rolling, the RNG state read from them shows here. You can also finish now and check later.",
+                "結果画面のスコアの数字が止まると、そこから読み取った乱数の状態がここに表示されます。今は完了して、あとで確認することもできます。"
+            ));
             ui.add_space(8.0);
             let ch = self.engine.shared.ch.lock().unwrap().clone();
             if ch.on_results {
-                ui.colored_label(ACCENT, RichText::new("• results screen, reading the roll…").size(16.0));
+                ui.colored_label(ACCENT, RichText::new(tr!("• results screen, reading the roll…", "• 結果画面：スコアの回転を読み取り中…")).size(16.0));
             } else if let Some(b) = &ch.busy {
                 ui.colored_label(ACCENT, RichText::new(b).size(16.0));
             } else if let Some(r) = &ch.roll {
                 match r.end_state {
-                    Some(e) => ui.colored_label(GOOD, RichText::new(format!("✔ roll read: RNG 0x{e:08X} ({})", r.note)).size(16.0)),
-                    None => ui.colored_label(WARN, RichText::new(format!("results screen seen, roll not read: {}", r.note)).size(16.0)),
+                    Some(e) => ui.colored_label(GOOD, RichText::new(trf!("✔ roll read: RNG 0x{e:08X} ({})", "✔ 読み取り成功：乱数 0x{e:08X}（{}）", r.note)).size(16.0)),
+                    None => ui.colored_label(WARN, RichText::new(trf!("results screen seen, roll not read: {}", "結果画面は検出しましたが、読み取れませんでした: {}", r.note)).size(16.0)),
                 };
             } else {
-                ui.colored_label(Color32::GRAY, RichText::new("waiting for a results screen…").size(16.0));
+                ui.colored_label(Color32::GRAY, RichText::new(tr!("waiting for a results screen…", "結果画面を待っています…")).size(16.0));
             }
             if let Some(e) = &ch.error {
                 ui.colored_label(WARN, e);
@@ -611,29 +652,39 @@ impl App {
             }
             return;
         }
-        ui.label(RichText::new("Enter any cave").size(18.0));
-        ui.label("Go into a cave (or load a save in front of one). When the cave's name falls in, the seed and layout show here. You can also finish now and check later.");
+        ui.label(RichText::new(tr!("Enter any cave", "どれかの洞窟に入ってください")).size(18.0));
+        ui.label(tr!(
+            "Go into a cave (or load a save in front of one). When the cave's name falls in, the seed and layout show here. You can also finish now and check later.",
+            "洞窟に入ってください（洞窟の前のセーブをロードしても構いません）。洞窟名が落ちてくると、シードと地形がここに表示されます。今は完了して、あとで確認することもできます。"
+        ));
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             let read = self.engine.shared.current();
             let (txt, col) = if status.on_entry_screen {
-                ("• cave name on screen, reading…".to_string(), ACCENT)
+                (tr!("• cave name on screen, reading…", "• 洞窟名を読み取り中…").to_string(), ACCENT)
             } else if let Some(e) = &read {
-                (format!("✔ Read {}: seed {}", e.title(), e.seed_text()), GOOD)
+                (trf!("✔ Read {}: seed {}", "✔ {} を読み取りました：シード {}", e.title(), e.seed_text()), GOOD)
             } else if status.screens > 0 {
-                ("Saw a cave name but could not read a seed. Check the game picture (step 2), and the console and game language (step 3).".to_string(), WARN)
+                (
+                    tr!(
+                        "Saw a cave name but could not read a seed. Check the game picture (step 2), and the console and game language (step 3).",
+                        "洞窟名は検出しましたが、シードを読み取れませんでした。ゲーム画面の範囲（手順 2）と、本体・ゲームの言語（手順 3）を確認してください。"
+                    )
+                    .to_string(),
+                    WARN,
+                )
             } else {
-                ("waiting for a cave name screen…".to_string(), Color32::GRAY)
+                (tr!("waiting for a cave name screen…", "洞窟名の画面を待っています…").to_string(), Color32::GRAY)
             };
             ui.colored_label(col, RichText::new(txt).size(16.0));
             if status.received_fps == 0.0 {
-                ui.colored_label(WARN, "no frames from the input");
+                ui.colored_label(WARN, tr!("no frames from the input", "入力から映像が届いていません"));
             }
         });
         w.seen_screens = status.screens;
         ui.add_space(6.0);
         ui.columns(2, |cols| {
-            cols[0].label(RichText::new("What the detector sees").weak());
+            cols[0].label(RichText::new(tr!("What the detector sees", "検出に使っている映像")).weak());
             if let (Some((tex, size)), Some(c)) = (self.preview_texture(ctx), w.crop) {
                 let avail = Rect::from_min_size(cols[0].cursor().min, Vec2::new(cols[0].available_width(), cols[0].available_width() * 0.75));
                 cols[0].allocate_rect(avail, Sense::hover());
@@ -670,6 +721,7 @@ impl App {
             view: old.map(|o| o.view.clone()).unwrap_or_default(),
             manip: old.map(|o| o.manip.clone()).unwrap_or_default(),
             console: w.console,
+            ui_lang: w.ui_lang,
         };
         let i = match w.editing {
             Some(i) if i < self.settings.profiles.len() => {
@@ -691,9 +743,9 @@ impl App {
             // the setup took a while of the video: read it from its start
             self.engine.send(Cmd::NewRun);
             self.engine.send(Cmd::VideoSeek(0.0));
-            self.toast(format!("Saved profile \"{}\"; the video starts again from its beginning", p.name));
+            self.toast(trf!("Saved profile \"{}\"; the video starts again from its beginning", "プロファイル「{}」を保存しました。動画は最初から再生し直します", p.name));
         } else {
-            self.toast(format!("Saved profile \"{}\"", p.name));
+            self.toast(trf!("Saved profile \"{}\"", "プロファイル「{}」を保存しました", p.name));
         }
     }
 
@@ -705,30 +757,30 @@ impl App {
             ui.label(RichText::new(e.title()).size(24.0).strong());
             let sure = e.confidence == "high" || e.chained;
             ui.label(RichText::new(e.seed_text()).monospace().size(20.0).color(if sure { GOOD } else { WARN }));
-            ui.label(RichText::new(format!("{}{}{}", e.confidence, if e.chained { ", chained" } else { "" }, if e.anchored { ", near the anchor" } else { "" })).weak());
+            ui.label(RichText::new(confidence_line(e)).weak());
             if let Some(s) = e.score {
-                ui.label(RichText::new(format!("score {s:.0}")).weak()).on_hover_text("CaveGen's estimate for this layout; lower is better");
+                ui.label(RichText::new(trf!("score {s:.0}", "評価 {s:.0}")).weak()).on_hover_text(tr!("CaveGen's estimate for this layout; lower is better", "CaveGen によるこの地形の評価値です。低いほど良い地形です"));
             }
             if let Some(seed) = e.layout_seed {
                 if !e.cave.starts_with("CH") {
                     // an extra (or missing) frame advance: the layouts of the RNG states next to this one
-                    if ui.small_button("◀").on_hover_text("The layout one RNG state earlier").clicked() {
+                    if ui.small_button("◀").on_hover_text(tr!("The layout one RNG state earlier", "乱数を 1 つ前に戻した地形")).clicked() {
                         self.engine.send(Cmd::Nudge(e.key, -1));
                     }
                     if e.nudge != 0 {
-                        ui.label(RichText::new(format!("{:+}", e.nudge)).monospace().color(ACCENT)).on_hover_text("RNG states away from the seed that was read");
+                        ui.label(RichText::new(format!("{:+}", e.nudge)).monospace().color(ACCENT)).on_hover_text(tr!("RNG states away from the seed that was read", "読み取ったシードから乱数をずらした数"));
                     }
-                    if ui.small_button("▶").on_hover_text("The layout one RNG state later").clicked() {
+                    if ui.small_button("▶").on_hover_text(tr!("The layout one RNG state later", "乱数を 1 つ先に進めた地形")).clicked() {
                         self.engine.send(Cmd::Nudge(e.key, 1));
                     }
-                    if e.nudge != 0 && ui.small_button("reset").clicked() {
+                    if e.nudge != 0 && ui.small_button(tr!("reset", "元に戻す")).clicked() {
                         self.engine.send(Cmd::Nudge(e.key, -e.nudge));
                     }
                     let is_anchor = *self.engine.shared.anchor.lock().unwrap() == Some(seed);
                     if !is_anchor
                         && ui
-                            .small_button("✔ This layout is correct")
-                            .on_hover_text("Confirm this seed. The next sublevels are then found faster and more reliably, starting from it.")
+                            .small_button(tr!("✔ This layout is correct", "✔ この地形で合っている"))
+                            .on_hover_text(tr!("Confirm this seed. The next sublevels are then found faster and more reliably, starting from it.", "このシードを確定します。以降の階層は、ここを起点に、より速く確実に見つかります。"))
                             .clicked()
                     {
                         self.engine.send(Cmd::Anchor(Some(seed)));
@@ -750,7 +802,7 @@ impl App {
                 let names: Vec<String> = self.settings.profiles.iter().map(|p| p.name.clone()).collect();
                 let mut active = self.settings.active.unwrap_or(0);
                 egui::ComboBox::from_id_salt("profile")
-                    .selected_text(names.get(active).cloned().unwrap_or_else(|| "no profile".into()))
+                    .selected_text(names.get(active).cloned().unwrap_or_else(|| tr!("no profile", "プロファイルなし").into()))
                     .show_ui(ui, |ui| {
                         for (i, n) in names.iter().enumerate() {
                             ui.selectable_value(&mut active, i, n);
@@ -764,22 +816,22 @@ impl App {
                     self.engine.send(Cmd::NewRun);
                     self.start_profile(&p);
                 }
-                if ui.button("Setup…").on_hover_text("Change the input, the game picture or the category").clicked() {
+                if ui.button(tr!("Setup…", "セットアップ…")).on_hover_text(tr!("Change the input, the game picture or the category", "入力、ゲーム画面の範囲、カテゴリーを変更します")).clicked() {
                     self.keep_hint();
                     self.screen = Screen::Wizard(self.new_wizard(self.settings.active));
                 }
-                if ui.button("New profile…").on_hover_text("Set up another input or category; this one is kept").clicked() {
+                if ui.button(tr!("New profile…", "新しいプロファイル…")).on_hover_text(tr!("Set up another input or category; this one is kept", "別の入力やカテゴリーを設定します。今のプロファイルは残ります")).clicked() {
                     self.keep_hint();
                     self.screen = Screen::Wizard(self.new_wizard(None));
                 }
                 if self.settings.profiles.len() > 1 {
                     if !self.confirm_delete {
-                        if ui.button("Delete profile").on_hover_text("Remove the profile picked on the left").clicked() {
+                        if ui.button(tr!("Delete profile", "プロファイルを削除")).on_hover_text(tr!("Remove the profile picked on the left", "左で選択中のプロファイルを削除します")).clicked() {
                             self.confirm_delete = true;
                         }
                     } else {
-                        ui.colored_label(WARN, "Delete this profile?");
-                        if ui.button("Yes, delete").clicked() {
+                        ui.colored_label(WARN, tr!("Delete this profile?", "このプロファイルを削除しますか？"));
+                        if ui.button(tr!("Yes, delete", "はい、削除する")).clicked() {
                             self.confirm_delete = false;
                             if let Some(i) = self.settings.active.filter(|i| *i < self.settings.profiles.len()) {
                                 self.settings.profiles.remove(i);
@@ -790,13 +842,13 @@ impl App {
                                 self.start_profile(&p);
                             }
                         }
-                        if ui.button("No").clicked() {
+                        if ui.button(tr!("No", "いいえ")).clicked() {
                             self.confirm_delete = false;
                         }
                     }
                 }
-                if ui.button("Open video…").on_hover_text("Read the seeds of a recorded run: a video file, or a YouTube link pasted in the setup's first step").clicked() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("Video", &VIDEO_EXT).pick_file() {
+                if ui.button(tr!("Open video…", "動画を開く…")).on_hover_text(tr!("Read the seeds of a recorded run: a video file, or a YouTube link pasted in the setup's first step", "録画からシードを読み取ります。動画ファイルを選ぶか、セットアップの最初の手順で YouTube のリンクを貼り付けてください")).clicked() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter(tr!("Video", "動画"), &VIDEO_EXT).pick_file() {
                         self.keep_hint();
                         let mut w = self.new_wizard(None);
                         let spec = SourceSpec::Video { path: path.to_string_lossy().to_string() };
@@ -809,18 +861,22 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button("New run").on_hover_text("Start over: clears this run's sublevels (in Challenge Mode: the levels played, the seeds read and the clock). The next seed is not linked to the last one.").clicked() {
+                if ui.button(tr!("New run", "新しいラン"))
+                    .on_hover_text(tr!(
+                        "Start over: clears this run's sublevels (in Challenge Mode: the levels played, the seeds read and the clock). The next seed is not linked to the last one.",
+                        "最初からやり直します。このランの階層を消去します（チャレンジモードでは、プレイ済みステージ、読み取ったシード、タイマーも）。次のシードは直前のシードと関連付けられません。"
+                    )).clicked() {
                     self.engine.send(Cmd::NewRun);
                     self.selected = None;
                 }
-                ui.hyperlink_to("Suggestion box", SUGGEST_URL).on_hover_text("Ideas and problems: a short form on the Layout Ledger site");
-                if ui.button("📋 Copy Browser Source URL").on_hover_text(format!("{}\nIn OBS: Sources › + › Browser, paste it as the URL", self.overlay.url())).clicked() {
+                ui.hyperlink_to(tr!("Suggestion box", "ご意見箱"), SUGGEST_URL).on_hover_text(tr!("Ideas and problems: a short form on the Layout Ledger site", "要望や不具合の報告はこちら（Layout Ledger サイトの短いフォーム、英語）"));
+                if ui.button(tr!("📋 Copy Browser Source URL", "📋 ブラウザソースの URL をコピー")).on_hover_text(trf!("{}\nIn OBS: Sources › + › Browser, paste it as the URL", "{}\nOBS で：ソース › + › ブラウザ を追加し、URL に貼り付けます", self.overlay.url())).clicked() {
                     ctx.copy_text(self.overlay.url());
-                    self.toast(format!("Copied {}", self.overlay.url()));
+                    self.toast(trf!("Copied {}", "コピーしました: {}", self.overlay.url()));
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let input = status.source.clone().unwrap_or_else(|| "no input".into());
+                let input = status.source.clone().unwrap_or_else(|| tr!("no input", "入力なし").into());
                 if let Some(e) = &status.error {
                     ui.colored_label(WARN, format!("{input}: {e}"));
                 } else if status.received_fps > 0.0 {
@@ -828,26 +884,26 @@ impl App {
                 } else {
                     let video = matches!(profile.as_ref().map(|p| &p.source), Some(SourceSpec::Video { .. }));
                     if status.opening {
-                        ui.colored_label(ACCENT, format!("• {input}: opening…"));
+                        ui.colored_label(ACCENT, trf!("• {input}: opening…", "• {input}：開いています…"));
                     } else if video && status.video_ended {
-                        ui.colored_label(ACCENT, format!("• {input}: end of the video"));
+                        ui.colored_label(ACCENT, trf!("• {input}: end of the video", "• {input}：動画の終わりです"));
                     } else if video {
-                        ui.colored_label(WARN, format!("• {input}: no picture from the video"));
+                        ui.colored_label(WARN, trf!("• {input}: no picture from the video", "• {input}：動画から映像が届いていません"));
                     } else {
-                        ui.colored_label(WARN, format!("• {input}: no picture. In OBS, click Start Virtual Camera"));
+                        ui.colored_label(WARN, trf!("• {input}: no picture. In OBS, click Start Virtual Camera", "• {input}：映像がありません。OBS で「仮想カメラ開始」を押してください"));
                     }
                 }
                 if let Some(p) = &profile {
                     if status.w > 0 && (status.w, status.h) != p.frame_size {
-                        ui.colored_label(WARN, format!("the input is {}×{} but was {}×{} at setup: run Setup again", status.w, status.h, p.frame_size.0, p.frame_size.1));
+                        ui.colored_label(WARN, trf!("the input is {}×{} but was {}×{} at setup: run Setup again", "入力は {}×{} ですが、セットアップ時は {}×{} でした。セットアップをやり直してください", status.w, status.h, p.frame_size.0, p.frame_size.1));
                     }
-                    ui.label(RichText::new(format!("{} · {} · {}", p.category.label(), p.console.label(), if p.language == Language::Auto { "any language".into() } else { p.language.label().to_string() })).weak());
+                    ui.label(RichText::new(format!("{} · {} · {}", p.category.label(), p.console.label(), if p.language == Language::Auto { tr!("any language", "ゲームの言語：自動").to_string() } else { p.language.label().to_string() })).weak());
                 }
                 if status.on_entry_screen {
-                    ui.colored_label(ACCENT, "• reading the cave name…");
+                    ui.colored_label(ACCENT, tr!("• reading the cave name…", "• 洞窟名を読み取り中…"));
                 }
                 if let Some(err) = &self.overlay.error {
-                    ui.colored_label(WARN, format!("Browser Source off: {err}"));
+                    ui.colored_label(WARN, trf!("Browser Source off: {err}", "ブラウザソースは無効です: {err}"));
                 }
                 if let Err(e) = &*self.engine.shared.cavegen.lock().unwrap() {
                     ui.colored_label(WARN, e);
@@ -870,11 +926,11 @@ impl App {
           egui::ScrollArea::vertical().id_salt("runpane").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("This run").strong());
-                if !entries.is_empty() && ui.small_button("📋 Copy seeds").on_hover_text("Every sublevel and its seed, one a line").clicked() {
+                ui.label(RichText::new(tr!("This run", "このラン")).strong());
+                if !entries.is_empty() && ui.small_button(tr!("📋 Copy seeds", "📋 シードをコピー")).on_hover_text(tr!("Every sublevel and its seed, one a line", "すべての階層とそのシードを 1 行ずつコピーします")).clicked() {
                     let text: String = entries.iter().map(|e| format!("{}\t{}\n", e.sublevel_id().unwrap_or_else(|| e.cave.clone()), e.seed_text())).collect();
                     ctx.copy_text(text);
-                    self.toast("Copied the run's seeds");
+                    self.toast(tr!("Copied the run's seeds", "このランのシードをコピーしました"));
                 }
             });
             egui::ScrollArea::vertical()
@@ -885,7 +941,7 @@ impl App {
                 .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 if entries.is_empty() {
-                    ui.label(RichText::new("Sublevels show here as you enter them.").weak());
+                    ui.label(RichText::new(tr!("Sublevels show here as you enter them.", "階層に入ると、ここに表示されます。")).weak());
                 }
                 for e in &entries {
                     let sure = e.confidence == "high" || e.chained;
@@ -908,7 +964,7 @@ impl App {
             ui.separator();
             self.view_options_ui(ui);
             ui.separator();
-            egui::CollapsingHeader::new("Input").default_open(true).show(ui, |ui| {
+            egui::CollapsingHeader::new(tr!("Input", "入力")).id_salt("inputpane").default_open(true).show(ui, |ui| {
                 if let (Some((tex, size)), Some(p)) = (self.preview_texture(ctx), &profile) {
                     let c = p.crop;
                     let wdt = ui.available_width();
@@ -921,7 +977,7 @@ impl App {
                     ui.painter().image(tex.id(), avail, uv, Color32::WHITE);
                 }
             });
-            ui.checkbox(&mut self.show_log, "Show the log");
+            ui.checkbox(&mut self.show_log, tr!("Show the log", "ログを表示"));
           });
         });
 
@@ -944,8 +1000,8 @@ impl App {
                 None => {
                     ui.vertical_centered(|ui| {
                         ui.add_space(ui.available_height() * 0.35);
-                        ui.label(RichText::new("Enter a cave: its layout shows here.").size(20.0).weak());
-                        ui.label(RichText::new(format!("Browser Source for OBS: {}", self.overlay.url())).weak());
+                        ui.label(RichText::new(tr!("Enter a cave: its layout shows here.", "洞窟に入ると、その地形がここに表示されます。")).size(20.0).weak());
+                        ui.label(RichText::new(trf!("Browser Source for OBS: {}", "OBS 用ブラウザソース: {}", self.overlay.url())).weak());
                     });
                 }
                 Some(e) => {
@@ -957,7 +1013,7 @@ impl App {
                             ui.painter().image(tex.id(), fit(avail, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                         }
                         None if e.layout_seed.is_some() && e.render_error.is_none() => {
-                            ui.label("drawing…");
+                            ui.label(tr!("drawing…", "描画中…"));
                         }
                         None => {}
                     }
@@ -970,12 +1026,23 @@ impl App {
 const SUGGEST_URL: &str = "https://jhawk4.github.io/pikmin2-layout-ledger/suggest.html";
 const VIDEO_EXT: [&str; 8] = ["mp4", "mkv", "mov", "webm", "avi", "flv", "ts", "m4v"];
 
+/// What an entry's seed rests on, as one phrase: the confidence, and whether it follows from the
+/// previous seed or the confirmed one.
+fn confidence_line(e: &Entry) -> String {
+    let c = i18n::confidence(&e.confidence);
+    match (e.chained, e.anchored) {
+        (_, true) => trf!("{c}, found from the confirmed seed", "信頼度 {c}・確定シードから特定"),
+        (true, false) => trf!("{c}, follows the previous seed", "信頼度 {c}・直前のシードから特定"),
+        (false, false) => trf!("{c}", "信頼度 {c}"),
+    }
+}
+
 /// Level-select cursor moves, spelled out: "DDR" is "move D D R".
 fn moves(scroll: &str) -> String {
     if scroll.is_empty() {
-        "already on it".to_string()
+        tr!("already on it", "カーソル移動なし").to_string()
     } else {
-        format!("move {}", scroll.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" "))
+        trf!("move {}", "カーソル移動 {}", scroll.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" "))
     }
 }
 
@@ -1011,10 +1078,16 @@ impl App {
         ui.horizontal(|ui| {
             let mut seek: Option<f64> = None;
             let paused = status.video_paused;
-            if ui.small_button(if paused { "▶" } else { "⏸" }).on_hover_text(if paused { "Play" } else { "Pause" }).clicked() {
+            if ui.small_button(if paused { "▶" } else { "⏸" }).on_hover_text(if paused { tr!("Play", "再生") } else { tr!("Pause", "一時停止") }).clicked() {
                 self.engine.send(Cmd::VideoPause(!paused));
             }
-            for (label, d, tip) in [("⏮", f64::NEG_INFINITY, "From the start"), ("−5 m", -300.0, "Back 5 minutes"), ("−30 s", -30.0, "Back 30 seconds"), ("+30 s", 30.0, "Ahead 30 seconds"), ("+5 m", 300.0, "Ahead 5 minutes")] {
+            for (label, d, tip) in [
+                ("⏮", f64::NEG_INFINITY, tr!("From the start", "最初から")),
+                (tr!("−5 m", "−5 分"), -300.0, tr!("Back 5 minutes", "5 分戻る")),
+                (tr!("−30 s", "−30 秒"), -30.0, tr!("Back 30 seconds", "30 秒戻る")),
+                (tr!("+30 s", "+30 秒"), 30.0, tr!("Ahead 30 seconds", "30 秒進む")),
+                (tr!("+5 m", "+5 分"), 300.0, tr!("Ahead 5 minutes", "5 分進む")),
+            ] {
                 if ui.small_button(label).on_hover_text(tip).clicked() {
                     seek = Some((pos + d).clamp(0.0, len - 1.0));
                 }
@@ -1031,10 +1104,10 @@ impl App {
             ui.label(RichText::new(format!("{} / {}", clock(self.seek_drag.unwrap_or(pos)), clock(len))).monospace());
             let mut speed = status.video_speed;
             let name = |s: u32| match s {
-                0 => "max".to_string(),
+                0 => tr!("max", "最速").to_string(),
                 s => format!("{}×", s / 100),
             };
-            ui.label("Speed");
+            ui.label(tr!("Speed", "速度"));
             egui::ComboBox::from_id_salt("vspeed")
                 .selected_text(name(speed))
                 .width(60.0)
@@ -1044,14 +1117,17 @@ impl App {
                     }
                 })
                 .response
-                .on_hover_text("Faster than 1×: the video waits while each screen is read, so no seed is skipped. \"max\" reads a whole run as fast as the PC can.");
+                .on_hover_text(tr!(
+                    "Faster than 1×: the video waits while each screen is read, so no seed is skipped. \"max\" reads a whole run as fast as the PC can.",
+                    "1× より速い場合：各画面の読み取りが終わるまで動画が待つので、シードを取りこぼしません。「最速」は PC の限界の速さでラン全体を読み取ります。"
+                ));
             if speed != status.video_speed {
                 self.engine.send(Cmd::VideoSpeed(speed));
             }
             if status.video_ended {
-                ui.colored_label(ACCENT, "end of the video");
+                ui.colored_label(ACCENT, tr!("end of the video", "動画の終わりです"));
             } else if paused {
-                ui.colored_label(ACCENT, "paused");
+                ui.colored_label(ACCENT, tr!("paused", "一時停止中"));
             } else if status.opening {
                 ui.spinner();
             }
@@ -1065,8 +1141,8 @@ impl App {
     fn view_options_ui(&mut self, ui: &mut egui::Ui) {
         let Some(i) = self.settings.active else { return };
         let mut view = self.settings.profiles[i].view.clone();
-        ui.checkbox(&mut view.quick_glance, "Highlight key objects").on_hover_text("Coloured discs behind the pod, treasures, exits and hazards (CaveGen's QuickGlance)");
-        ui.checkbox(&mut view.pretty, "Show real floor textures").on_hover_text("Draw the rooms as pictures of the in-game floor (CaveGen's Pretty) instead of plain shapes");
+        ui.checkbox(&mut view.quick_glance, tr!("Highlight key objects", "重要なものを強調表示")).on_hover_text(tr!("Coloured discs behind the pod, treasures, exits and hazards (CaveGen's QuickGlance)", "ポッド、お宝、出口、危険物の後ろに色付きの円を表示します（CaveGen の QuickGlance）"));
+        ui.checkbox(&mut view.pretty, tr!("Show real floor textures", "実際の床の見た目で表示")).on_hover_text(tr!("Draw the rooms as pictures of the in-game floor (CaveGen's Pretty) instead of plain shapes", "部屋を単純な図形ではなく、ゲーム内の床の画像で描画します（CaveGen の Pretty）"));
         if view != self.settings.profiles[i].view {
             self.settings.profiles[i].view = view.clone();
             self.save();
@@ -1077,25 +1153,25 @@ impl App {
     fn story_anchor_ui(&mut self, ui: &mut egui::Ui, rng: Gen) {
         let anchor = *self.engine.shared.anchor.lock().unwrap();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Confirmed seed").strong());
+            ui.label(RichText::new(tr!("Confirmed seed", "確定シード")).strong());
             match anchor {
                 Some(a) => {
                     ui.label(RichText::new(rng.hex(a)).monospace().color(GOOD));
-                    if ui.small_button("clear").clicked() {
+                    if ui.small_button(tr!("clear", "解除")).clicked() {
                         self.engine.send(Cmd::Anchor(None));
                     }
                 }
                 None => {
-                    ui.label(RichText::new("none").weak());
+                    ui.label(RichText::new(tr!("none", "なし")).weak());
                 }
             }
         })
         .response
-        .on_hover_text("A layout seed you know is correct. The next seeds are looked for just after it first, and it moves along with each sure seed.");
+        .on_hover_text(tr!("A layout seed you know is correct. The next seeds are looked for just after it first, and it moves along with each sure seed.", "正しいと分かっている地形シードです。次のシードはまずその直後から探し、確実なシードが出るたびに確定シードも進みます。"));
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.anchor_text).hint_text("layout seed (hex)").desired_width(140.0).font(egui::TextStyle::Monospace));
+            ui.add(egui::TextEdit::singleline(&mut self.anchor_text).hint_text(tr!("layout seed (hex)", "地形シード（16 進数）")).desired_width(140.0).font(egui::TextStyle::Monospace));
             let parsed = rng.parse(&self.anchor_text);
-            if ui.add_enabled(parsed.is_some(), egui::Button::new("Set")).on_hover_text("Confirm the seed typed in the box").on_disabled_hover_text("Type a seed (hex digits) in the box first").clicked() {
+            if ui.add_enabled(parsed.is_some(), egui::Button::new(tr!("Set", "設定"))).on_hover_text(tr!("Confirm the seed typed in the box", "入力欄のシードを確定します")).on_disabled_hover_text(tr!("Type a seed (hex digits) in the box first", "先に入力欄へシード（16 進数）を入力してください")).clicked() {
                 self.engine.send(Cmd::Anchor(parsed));
                 self.anchor_text.clear();
             }
@@ -1113,21 +1189,28 @@ impl App {
           egui::ScrollArea::vertical().id_salt("chpane").show(ui, |ui| {
             ui.add_space(4.0);
             if !ch.rolls.is_empty() {
-                egui::CollapsingHeader::new(format!("Results screens read ({})", ch.rolls.len())).default_open(false).show(ui, |ui| {
-                    if ui.small_button("📋 Copy").clicked() {
+                egui::CollapsingHeader::new(trf!("Results screens read ({})", "読み取った結果画面（{}）", ch.rolls.len())).id_salt("rollspane").default_open(false).show(ui, |ui| {
+                    if ui.small_button(tr!("📋 Copy", "📋 コピー")).clicked() {
                         let text: String = ch.rolls.iter().map(|(f, e, d)| format!("{f}\t{}\t{d}\n", e.map(|e| ch.rng.hex(e)).unwrap_or_else(|| "-".into()))).collect();
                         ctx.copy_text(text);
                     }
                     egui::ScrollArea::vertical().id_salt("rolls").max_height(140.0).stick_to_bottom(true).show(ui, |ui| {
                         for (i, (_, e, d)) in ch.rolls.iter().enumerate() {
-                            ui.label(RichText::new(format!("{:>2}  {}  {d}", i + 1, e.map(|e| ch.rng.hex(e)).unwrap_or_else(|| "not read".into()))).monospace().size(12.0));
+                            ui.label(RichText::new(format!("{:>2}  {}  {d}", i + 1, e.map(|e| ch.rng.hex(e)).unwrap_or_else(|| tr!("not read", "読み取り不可").into()))).monospace().size(12.0));
                         }
                     });
                 });
             }
-            ui.label(RichText::new(format!("Levels ({} played)", ch.run.played.len())).strong());
+            ui.label(RichText::new(trf!("Levels ({} played)", "ステージ（{} 個プレイ済み）", ch.run.played.len())).strong());
             ui.label(
-                RichText::new(if realtime { "Click a level you have played (X). Shift-click: the menu cursor is there." } else { "Click: prefer (P), skip (I), no preference. Right-click: played (X). Shift-click: the menu cursor is there." })
+                RichText::new(if realtime {
+                    tr!("Click a level you have played (X). Shift-click: the menu cursor is there.", "プレイ済みのステージをクリック（X）。Shift+クリック：メニューのカーソル位置を指定。")
+                } else {
+                    tr!(
+                        "Click: prefer (P), skip (I), no preference. Right-click: played (X). Shift-click: the menu cursor is there.",
+                        "クリック：優先 (P) → 除外 (I) → 指定なし。右クリック：プレイ済み (X)。Shift+クリック：メニューのカーソル位置を指定。"
+                    )
+                })
                     .weak()
                     .size(12.0),
             );
@@ -1184,49 +1267,71 @@ impl App {
                 self.replan_at = Some(Instant::now() + Duration::from_millis(300));
             }
             ui.separator();
-            egui::CollapsingHeader::new("Seed-picking settings").default_open(false).show(ui, |ui| {
-                ui.label(RichText::new("Hover a setting for what it does.").weak().size(12.0));
+            egui::CollapsingHeader::new(tr!("Seed-picking settings", "シード選びの設定")).id_salt("manippane").default_open(false).show(ui, |ui| {
+                ui.label(RichText::new(tr!("Hover a setting for what it does.", "各設定にカーソルを合わせると説明が出ます。")).weak().size(12.0));
                 let mut rows = manip.options_shown as u32;
-                if labelled(ui, "options listed", egui::Slider::new(&mut rows, 1..=30)).on_hover_text("Rows in the options table, best first.\n1 shows just the best level and seed; more rows show the alternatives to pick from.").changed() {
+                if labelled(ui, tr!("options listed", "候補の表示数"), egui::Slider::new(&mut rows, 1..=30)).on_hover_text(tr!("Rows in the options table, best first.\n1 shows just the best level and seed; more rows show the alternatives to pick from.", "候補の表の行数です（良い順）。\n1 なら最良のステージとシードだけ、増やすと選べる代替候補も表示します。")).changed() {
                     manip.options_shown = rows as usize;
                 }
                 let mut pics = manip.layouts_shown as u32;
-                if labelled(ui, "layouts drawn", egui::Slider::new(&mut pics, 1..=4)).on_hover_text("Layout pictures side by side: the picked option's first, then the next best.").changed() {
+                if labelled(ui, tr!("layouts drawn", "地形の表示数"), egui::Slider::new(&mut pics, 1..=4)).on_hover_text(tr!("Layout pictures side by side: the picked option's first, then the next best.", "地形の画像を横に並べます。選択中の候補が先頭で、次に良い候補が続きます。")).changed() {
                     manip.layouts_shown = pics as usize;
                 }
                 if !realtime {
-                    labelled(ui, "best % of layouts", egui::Slider::new(&mut manip.rank_threshold, 0.1..=20.0))
-                        .on_hover_text("Score attack: only layouts ranked in the best this-many percent of the level's random layouts are offered.\nLower = pickier, and longer waits for a seed.");
-                    labelled(ui, "seconds ahead", egui::Slider::new(&mut manip.max_wait_s, 10.0..=600.0))
-                        .on_hover_text("Score attack: how long you are willing to wait on the level select.\nThe menu moves to a new seed about every 5 seconds, so 180 looks at about 36 seeds.");
+                    labelled(ui, tr!("best % of layouts", "地形の上位 %"), egui::Slider::new(&mut manip.rank_threshold, 0.1..=20.0)).on_hover_text(tr!(
+                        "Score attack: only layouts ranked in the best this-many percent of the level's random layouts are offered.\nLower = pickier, and longer waits for a seed.",
+                        "スコアアタック：そのステージのランダムな地形のうち、上位この割合に入る地形だけを候補にします。\n小さいほど厳選され、シード待ちが長くなります。"
+                    ));
+                    labelled(ui, tr!("seconds ahead", "先読みする秒数"), egui::Slider::new(&mut manip.max_wait_s, 10.0..=600.0)).on_hover_text(tr!(
+                        "Score attack: how long you are willing to wait on the level select.\nThe menu moves to a new seed about every 5 seconds, so 180 looks at about 36 seeds.",
+                        "スコアアタック：ステージ選択画面で待てる時間です。\nメニューは約 5 秒ごとに次のシードへ進むので、180 なら約 36 個のシードを調べます。"
+                    ));
                 } else {
-                    labelled(ui, "first level: seconds ahead", egui::Slider::new(&mut manip.first_level_wait_s, 10.0..=600.0))
-                        .on_hover_text("Before the run's first level the clock is not running, so waiting is cheap: this many seconds of seeds are looked at.\nAfter that, only the next 5 seeds (about 25 s).");
-                    labelled(ui, "first level: cost of waiting", egui::Slider::new(&mut manip.give_up_per_second_wait, 0.0..=1.0))
-                        .on_hover_text("Seconds of layout time given up per second waited before the first level.\n0.03: waiting 100 s must find a layout 3 s faster. 1 treats the wait as run time.");
-                    labelled(ui, "play swingy levels early", egui::Slider::new(&mut manip.give_up_per_second_vol, 0.0..=2.0))
-                        .on_hover_text("Levels whose later floors vary a lot are worth playing early, while a reset is cheap.\nThis many seconds are given up per second of that variation (it fades to 0 by the run's end). 0 turns it off.");
+                    labelled(ui, tr!("first level: seconds ahead", "最初のステージ：先読みする秒数"), egui::Slider::new(&mut manip.first_level_wait_s, 10.0..=600.0)).on_hover_text(tr!(
+                        "Before the run's first level the clock is not running, so waiting is cheap: this many seconds of seeds are looked at.\nAfter that, only the next 5 seeds (about 25 s).",
+                        "ランの最初のステージの前はタイマーが動いていないので、待っても損が小さいです。この秒数分のシードを調べます。\nそれ以降は次の 5 個（約 25 秒）だけです。"
+                    ));
+                    labelled(ui, tr!("first level: cost of waiting", "最初のステージ：待ち時間のコスト"), egui::Slider::new(&mut manip.give_up_per_second_wait, 0.0..=1.0)).on_hover_text(tr!(
+                        "Seconds of layout time given up per second waited before the first level.\n0.03: waiting 100 s must find a layout 3 s faster. 1 treats the wait as run time.",
+                        "最初のステージ前に 1 秒待つごとに、地形で何秒分の得を求めるかです。\n0.03：100 秒待つなら 3 秒速い地形が必要。1 は待ち時間をそのままランの時間として扱います。"
+                    ));
+                    labelled(ui, tr!("play swingy levels early", "ブレの大きいステージを先にプレイ"), egui::Slider::new(&mut manip.give_up_per_second_vol, 0.0..=2.0)).on_hover_text(tr!(
+                        "Levels whose later floors vary a lot are worth playing early, while a reset is cheap.\nThis many seconds are given up per second of that variation (it fades to 0 by the run's end). 0 turns it off.",
+                        "2 階以降のタイムのブレが大きいステージは、リセットの損が小さい序盤にプレイする価値があります。\nそのブレ 1 秒につき、この秒数分を譲ります（ランの終盤に向けて 0 に近づきます）。0 で無効。"
+                    ));
                 }
-                labelled(ui, "seconds of delay", egui::Slider::new(&mut manip.seconds_of_delay, 0.0..=5.0))
-                    .on_hover_text("The countdown starts from the \"Don't Save\" press, taken as this long before the last black frame of the fade after the results.\nIf you keep getting the seed BEFORE the target, lower it; AFTER the target, raise it.");
-                labelled(ui, "frames per menu move", egui::Slider::new(&mut manip.frames_to_scroll_level, 5..=60))
-                    .on_hover_text("How long one cursor move on the level select takes you, in frames (30 a second).\nOptions whose window would pass before you could scroll there are left out.");
-                labelled(ui, "frames to react", egui::Slider::new(&mut manip.frames_to_select_level, 0..=180))
-                    .on_hover_text("The least time from the level select appearing to an A press, in frames. Windows that end sooner are left out.");
-                labelled(ui, "smallest window (frames)", egui::Slider::new(&mut manip.frames_needed_for_window, 1..=60))
-                    .on_hover_text("Options whose A-press window is this short or shorter are left out as too hard to hit (10 frames = a third of a second).");
-                ui.checkbox(&mut manip.detect_title_loops, "Detect title-screen loops (+4505)")
-                    .on_hover_text("Left alone, the level select runs the title demo and comes back 4505 RNG draws later.\nWith no level entered, an even number of fades counts as such a loop and the plan is made again.\nTurn it off if plans change when they should not (a missed floor card can look like a loop).");
-                ui.label("Special targets:").on_hover_text("Seeds you want whenever they come near, as CaveGen's lines: @CH18,151AC72B,195B5B5E\nThe nearest one ahead shows above the options, with the title loops it is away.");
+                labelled(ui, tr!("seconds of delay", "遅延（秒）"), egui::Slider::new(&mut manip.seconds_of_delay, 0.0..=5.0)).on_hover_text(tr!(
+                    "The countdown starts from the \"Don't Save\" press, taken as this long before the last black frame of the fade after the results.\nIf you keep getting the seed BEFORE the target, lower it; AFTER the target, raise it.",
+                    "カウントダウンは「セーブしない」を押した瞬間から始まります。その瞬間を、結果画面後の暗転の最後の黒いフレームからこの秒数だけ前と見なします。\n狙いより「前」のシードを引き続けるなら下げ、「後」なら上げてください。"
+                ));
+                labelled(ui, tr!("frames per menu move", "カーソル移動 1 回のフレーム数"), egui::Slider::new(&mut manip.frames_to_scroll_level, 5..=60)).on_hover_text(tr!(
+                    "How long one cursor move on the level select takes you, in frames (30 a second).\nOptions whose window would pass before you could scroll there are left out.",
+                    "ステージ選択画面でカーソルを 1 回動かすのにかかる時間（フレーム数、1 秒 = 30）。\nカーソルが届く前に猶予が終わる候補は除外します。"
+                ));
+                labelled(ui, tr!("frames to react", "反応に必要なフレーム数"), egui::Slider::new(&mut manip.frames_to_select_level, 0..=180))
+                    .on_hover_text(tr!("The least time from the level select appearing to an A press, in frames. Windows that end sooner are left out.", "ステージ選択画面が出てから A を押すまでの最短時間（フレーム数）。それより早く終わる猶予の候補は除外します。"));
+                labelled(ui, tr!("smallest window (frames)", "最小の猶予（フレーム数）"), egui::Slider::new(&mut manip.frames_needed_for_window, 1..=60))
+                    .on_hover_text(tr!("Options whose A-press window is this short or shorter are left out as too hard to hit (10 frames = a third of a second).", "A を押す猶予がこれ以下の候補は、難しすぎるので除外します（10 フレーム = 1/3 秒）。"));
+                ui.checkbox(&mut manip.detect_title_loops, tr!("Detect title-screen loops (+4505)", "タイトル画面のループを検出 (+4505)")).on_hover_text(tr!(
+                    "Left alone, the level select runs the title demo and comes back 4505 RNG draws later.\nWith no level entered, an even number of fades counts as such a loop and the plan is made again.\nTurn it off if plans change when they should not (a missed floor card can look like a loop).",
+                    "ステージ選択画面を放置するとタイトルデモが流れ、乱数が 4505 個進んで戻ってきます。\nステージに入らないまま暗転が偶数回あると、このループと見なして候補を作り直します。\n変わるはずのない場面で候補が変わるなら、オフにしてください（階層名の表示を見逃すとループに見えることがあります）。"
+                ));
+                ui.label(tr!("Special targets:", "特別に狙うシード:")).on_hover_text(tr!(
+                    "Seeds you want whenever they come near, as CaveGen's lines: @CH18,151AC72B,195B5B5E\nThe nearest one ahead shows above the options, with the title loops it is away.",
+                    "近くに来たら必ず狙いたいシードを、CaveGen と同じ書式で書きます: @CH18,151AC72B,195B5B5E\n先にある最も近いものを、タイトルループ何回分先かと合わせて候補の上に表示します。"
+                ));
                 ui.add(egui::TextEdit::multiline(&mut manip.special_targets).hint_text("@CH18,151AC72B,195B5B5E").desired_rows(2).font(egui::TextStyle::Monospace));
                 let mut far = manip.max_dist_to_consider as f64;
-                if labelled(ui, "draws ahead at most", egui::Slider::new(&mut far, 1e3..=1e9).logarithmic(true)).on_hover_text("Special targets further ahead than this many RNG draws are not shown (a title loop is 4505 draws).").changed() {
+                if labelled(ui, tr!("draws ahead at most", "何個先の乱数まで"), egui::Slider::new(&mut far, 1e3..=1e9).logarithmic(true)).on_hover_text(tr!("Special targets further ahead than this many RNG draws are not shown (a title loop is 4505 draws).", "乱数でこの個数より先にある特別なシードは表示しません（タイトルループ 1 回 = 4505 個）。")).changed() {
                     manip.max_dist_to_consider = far as u64;
                 }
                 if realtime {
-                ui.label("Splits, CH1..CH30 (m.ss):").on_hover_text("Your target time for each level, 30 numbers: 1.20 is 1 minute 20 seconds.\n\"vs splits\" compares the run's time with the summed splits of the levels played.");
+                ui.label(tr!("Splits, CH1..CH30 (m.ss):", "区間タイム CH1〜CH30（分.秒）:")).on_hover_text(tr!(
+                    "Your target time for each level, 30 numbers: 1.20 is 1 minute 20 seconds.\n\"vs splits\" compares the run's time with the summed splits of the levels played.",
+                    "各ステージの目標タイムを 30 個入力します。1.20 は 1 分 20 秒です。\n「区間比」は、ランの経過時間とプレイ済みステージの区間タイムの合計を比べます。"
+                ));
                 let mut text = self.splits_text.clone().unwrap_or_else(|| manip.splits.iter().map(|v| format!("{v:.2}")).collect::<Vec<_>>().join(","));
-                let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).font(egui::TextStyle::Monospace)).on_hover_text("30 times, CH1 to CH30, with commas between: 1.20 is 1 minute 20 seconds.");
+                let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).font(egui::TextStyle::Monospace)).on_hover_text(tr!("30 times, CH1 to CH30, with commas between: 1.20 is 1 minute 20 seconds.", "CH1 から CH30 までの 30 個のタイムをカンマ区切りで入力します。1.20 は 1 分 20 秒です。"));
                 if r.changed() {
                     let v: Vec<f64> = text.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if v.len() == 30 {
@@ -1237,7 +1342,7 @@ impl App {
                 if let Some(t) = &self.splits_text {
                     let n = t.split(',').filter(|x| x.trim().parse::<f64>().is_ok()).count();
                     if n != 30 {
-                        ui.colored_label(WARN, format!("{n} of 30 times: not applied yet"));
+                        ui.colored_label(WARN, trf!("{n} of 30 times: not applied yet", "30 個中 {n} 個：まだ反映されていません"));
                     }
                 }
                 if r.lost_focus() {
@@ -1280,7 +1385,7 @@ impl App {
                 );
                 ui.painter().image(tex.id(), avail, uv, Color32::WHITE);
             }
-            ui.checkbox(&mut self.show_log, "Show the log");
+            ui.checkbox(&mut self.show_log, tr!("Show the log", "ログを表示"));
           });
         });
 
@@ -1292,26 +1397,26 @@ impl App {
                 }
                 if let Some(r) = &ch.roll {
                     match r.end_state {
-                        Some(e) => ui.label(RichText::new(format!("Seed after results: {}", ch.rng.hex(e))).monospace()),
-                        None => ui.colored_label(WARN, "Could not read this results screen"),
+                        Some(e) => ui.label(RichText::new(trf!("Seed after results: {}", "結果画面後のシード: {}", ch.rng.hex(e))).monospace()),
+                        None => ui.colored_label(WARN, tr!("Could not read this results screen", "この結果画面は読み取れませんでした")),
                     };
                     if r.found_by_anchor {
-                        ui.label(RichText::new(format!("found near the anchor (+{})", r.from_anchor.unwrap_or(0))).weak());
+                        ui.label(RichText::new(trf!("found near the anchor (+{})", "確定シードの近くで特定 (+{})", r.from_anchor.unwrap_or(0))).weak());
                     }
                     if let Some(p) = &ch.plan {
                         // the game took one random number more or fewer than expected: every
                         // seed of the plan moves with it
                         let mut step = 0i64;
-                        if ui.small_button("◀ seed −1").on_hover_text("Layouts do not match what you got? Plan again from one random number earlier.").clicked() {
+                        if ui.small_button(tr!("◀ seed −1", "◀ シード −1")).on_hover_text(tr!("Layouts do not match what you got? Plan again from one random number earlier.", "実際の地形と合いませんか？乱数を 1 つ前に戻して候補を作り直します。")).clicked() {
                             step = -1;
                         }
                         if ch.offset != 0 {
-                            ui.label(RichText::new(format!("{:+}", ch.offset)).monospace().color(ACCENT)).on_hover_text("Random numbers away from the seed that was read");
+                            ui.label(RichText::new(format!("{:+}", ch.offset)).monospace().color(ACCENT)).on_hover_text(tr!("Random numbers away from the seed that was read", "読み取ったシードから乱数をずらした数"));
                         }
-                        if ui.small_button("seed +1 ▶").on_hover_text("Layouts do not match what you got? Plan again from one random number later.").clicked() {
+                        if ui.small_button(tr!("seed +1 ▶", "シード +1 ▶")).on_hover_text(tr!("Layouts do not match what you got? Plan again from one random number later.", "実際の地形と合いませんか？乱数を 1 つ先に進めて候補を作り直します。")).clicked() {
                             step = 1;
                         }
-                        if ch.offset != 0 && ui.small_button("reset").on_hover_text("Back to the seed that was read").clicked() {
+                        if ch.offset != 0 && ui.small_button(tr!("reset", "元に戻す")).on_hover_text(tr!("Back to the seed that was read", "読み取ったシードに戻します")).clicked() {
                             step = -ch.offset;
                         }
                         if step != 0 {
@@ -1328,7 +1433,7 @@ impl App {
                     }
                 }
                 if ch.on_results {
-                    ui.colored_label(ACCENT, "• results screen");
+                    ui.colored_label(ACCENT, tr!("• results screen", "• 結果画面"));
                 }
                 if let Some(b) = &ch.busy {
                     ui.colored_label(ACCENT, b);
@@ -1341,30 +1446,46 @@ impl App {
             let Some(plan) = ch.plan.clone() else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.3);
-                    ui.label(RichText::new("Finish a challenge level: the plan for the next one shows here when its results screen's score stops rolling.").size(18.0).weak());
+                    ui.label(RichText::new(tr!("Finish a challenge level: the plan for the next one shows here when its results screen's score stops rolling.", "チャレンジモードのステージをクリアしてください。結果画面のスコアの回転が止まると、次のステージの候補がここに表示されます。")).size(18.0).weak());
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Mash A through the results screen as you normally do: the reader was made on runs that do.").weak());
-                    ui.label(RichText::new("If screens are not read, set OBS's output to 30 fps (it was tested at 30) and check the game picture in Setup.").weak());
+                    ui.label(RichText::new(tr!("Mash A through the results screen as you normally do: the reader was made on runs that do.", "結果画面ではいつも通り A を連打してください。読み取りは A 連打のランをもとに作られています。")).weak());
+                    ui.label(RichText::new(tr!("If screens are not read, set OBS's output to 30 fps (it was tested at 30) and check the game picture in Setup.", "画面が読み取られない場合は、OBS の出力を 30 fps にして（30 fps で動作確認済み）、セットアップでゲーム画面の範囲を確認してください。")).weak());
                 });
                 return;
             };
             if plan.greedy() {
-                ui.colored_label(WARN, "No times table for this category: levels are ranked by this layout alone.");
+                ui.colored_label(WARN, tr!("No times table for this category: levels are ranked by this layout alone.", "このカテゴリーにはタイム表がありません。ステージは今回の地形だけで順位付けされます。"));
             }
             if let Some(sp) = &plan.special {
                 let e = ch.frame0.map(|f0| (status.idx.saturating_sub(f0)) as f64 / status.fps.max(1.0) * 30.0);
-                let mut t = format!("Special target: CH{} {}  {}  {} draws ahead ({} title loops + {})", sp.level, crate::chengine::level_name(sp.level), plan.rng.hex(sp.seed), sp.dist, sp.dist / 4505, sp.dist % 4505);
-                if sp.window > 0 {
+                let (name, seed, loops, rest) = (crate::chengine::level_name(sp.level), plan.rng.hex(sp.seed), sp.dist / 4505, sp.dist % 4505);
+                let head = trf!("Special target: CH{} {name}  {seed}  {} draws ahead ({loops} title loops + {rest})", "特別なシード: CH{} {name}  {seed}  乱数 {} 個先（タイトルループ {loops} 回 + {rest}）", sp.level, sp.dist);
+                let t = if sp.window > 0 {
                     let start = (sp.target_frame - sp.window / 2) as f64;
+                    let win = sp.window as f64 / 30.0;
                     match e {
-                        Some(e) => t += &format!(", press A in {:.1} s (window {:.1} s)", ((start - e) / 30.0).max(0.0), sp.window as f64 / 30.0),
-                        None => t += &format!(", A at {:.1} s (window {:.1} s)", start / 30.0, sp.window as f64 / 30.0),
+                        Some(e) => {
+                            let wait = ((start - e) / 30.0).max(0.0);
+                            trf!("{head}, press A in {wait:.1} s (window {win:.1} s)", "{head}、あと {wait:.1} 秒で A（猶予 {win:.1} 秒）")
+                        }
+                        None => {
+                            let at = start / 30.0;
+                            trf!("{head}, A at {at:.1} s (window {win:.1} s)", "{head}、{at:.1} 秒で A（猶予 {win:.1} 秒）")
+                        }
                     }
-                }
+                } else {
+                    head
+                };
                 ui.colored_label(ACCENT, t);
             }
             if plan.options.is_empty() {
-                ui.colored_label(WARN, "Nothing good enough in reach. Wait for the next results screen, or loosen the seed-picking settings (best % of layouts, seconds ahead).");
+                ui.colored_label(
+                    WARN,
+                    tr!(
+                        "Nothing good enough in reach. Wait for the next results screen, or loosen the seed-picking settings (best % of layouts, seconds ahead).",
+                        "届く範囲に条件を満たす候補がありません。次の結果画面を待つか、シード選びの設定（地形の上位 %、先読みする秒数）をゆるめてください。"
+                    ),
+                );
                 return;
             }
             let mut sel = ch.selected.min(plan.options.len() - 1);
@@ -1392,10 +1513,10 @@ impl App {
                 let o = &plan.options[sel];
                 let (t, w) = countdown(o);
                 let big = match (t, w) {
-                    (None, _) => format!("CH{} {}: {}  ·  the countdown starts at the level select", o.level, crate::chengine::level_name(o.level), moves(&o.scroll)),
-                    (Some(t), _) if t > 0.0 => format!("CH{} {}: {}, press A in {t:.1} s", o.level, crate::chengine::level_name(o.level), moves(&o.scroll)),
-                    (Some(_), Some(w)) if w > 0.0 => format!("CH{}: PRESS A NOW  ({w:.1} s left)", o.level),
-                    _ => format!("CH{}: missed (nothing later in reach)", o.level),
+                    (None, _) => trf!("CH{} {}: {}  ·  the countdown starts at the level select", "CH{} {}：{}  ·  カウントダウンはステージ選択画面から始まります", o.level, crate::chengine::level_name(o.level), moves(&o.scroll)),
+                    (Some(t), _) if t > 0.0 => trf!("CH{} {}: {}, press A in {t:.1} s", "CH{} {}：{}、あと {t:.1} 秒で A", o.level, crate::chengine::level_name(o.level), moves(&o.scroll)),
+                    (Some(_), Some(w)) if w > 0.0 => trf!("CH{}: PRESS A NOW  ({w:.1} s left)", "CH{}：今すぐ A！（残り {w:.1} 秒）", o.level),
+                    _ => trf!("CH{}: missed (nothing later in reach)", "CH{}：逃しました（届く範囲に次の候補なし）", o.level),
                 };
                 let col = match (t, w) {
                     (Some(t), Some(w)) if t <= 0.0 && w > 0.0 => GOOD,
@@ -1412,12 +1533,15 @@ impl App {
             {
                 // the picked option's numbers, in words
                 let o = &plan.options[sel];
-                let mut line = format!("seed {}  ·  {} menu advance{}  ·  layout in the best {:.1}%  ·  {:+.0} vs the level's average", plan.rng.hex(o.seed), o.advances, if o.advances == 1 { "" } else { "s" }, o.rank, o.delta);
-                if !realtime {
-                    line = format!("seed {}  ·  {} menu advance{}  ·  layout in the best {:.1}%", plan.rng.hex(o.seed), o.advances, if o.advances == 1 { "" } else { "s" }, o.rank);
-                }
+let (seed, adv, rank, delta) = (plan.rng.hex(o.seed), o.advances, o.rank, o.delta);
+                let mut line = match (realtime, adv == 1) {
+                    (true, true) => trf!("seed {seed}  ·  {adv} menu advance  ·  layout in the best {rank:.1}%  ·  {delta:+.0} vs the level's average", "シード {seed}  ·  メニュー送り {adv} 回  ·  地形は上位 {rank:.1}%  ·  ステージ平均比 {delta:+.0}"),
+                    (true, false) => trf!("seed {seed}  ·  {adv} menu advances  ·  layout in the best {rank:.1}%  ·  {delta:+.0} vs the level's average", "シード {seed}  ·  メニュー送り {adv} 回  ·  地形は上位 {rank:.1}%  ·  ステージ平均比 {delta:+.0}"),
+                    (false, true) => trf!("seed {seed}  ·  {adv} menu advance  ·  layout in the best {rank:.1}%", "シード {seed}  ·  メニュー送り {adv} 回  ·  地形は上位 {rank:.1}%"),
+                    (false, false) => trf!("seed {seed}  ·  {adv} menu advances  ·  layout in the best {rank:.1}%", "シード {seed}  ·  メニュー送り {adv} 回  ·  地形は上位 {rank:.1}%"),
+                };
                 if o.no_key {
-                    line += "  ·  NO KEY on this floor";
+                    line += tr!("  ·  NO KEY on this floor", "  ·  この階には鍵がありません");
                 }
                 ui.label(RichText::new(line).monospace());
             }
@@ -1427,15 +1551,15 @@ impl App {
                 egui::ScrollArea::vertical().id_salt("opts").max_height((ui.available_height() * 0.32).max(60.0)).show(ui, |ui| {
                     egui::Grid::new("options").striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
                         for (h, tip) in [
-                            ("#", "Best first; click a row to pick it"),
-                            ("level", ""),
-                            ("moves", "Cursor moves from the last level: U, D, L, R"),
-                            ("A in", "Seconds until its window opens"),
-                            ("window", "Seconds the window stays open"),
-                            ("seed", ""),
-                            ("adv", "Menu advances waited for"),
-                            ("rank", "Where the layout ranks among the level's random layouts (0% = best)"),
-                            ("Δ", "Against the level's average (full-game modes) or its best 5% (score attack); lower is better"),
+                            ("#", tr!("Best first; click a row to pick it", "良い順です。行をクリックすると選択します")),
+                            (tr!("level", "ステージ"), ""),
+                            (tr!("moves", "移動"), tr!("Cursor moves from the last level: U, D, L, R", "直前のステージからのカーソル移動：U（上）、D（下）、L（左）、R（右）")),
+                            (tr!("A in", "A まで"), tr!("Seconds until its window opens", "猶予が始まるまでの秒数")),
+                            (tr!("window", "猶予"), tr!("Seconds the window stays open", "猶予が続く秒数")),
+                            (tr!("seed", "シード"), ""),
+                            (tr!("adv", "送り"), tr!("Menu advances waited for", "待つメニュー送りの回数")),
+                            (tr!("rank", "順位"), tr!("Where the layout ranks among the level's random layouts (0% = best)", "そのステージのランダムな地形の中での順位（0% = 最良）")),
+                            ("Δ", tr!("Against the level's average (full-game modes) or its best 5% (score attack); lower is better", "ステージ平均との差（全ステージ系）または上位 5% との差（スコアアタック）。低いほど良い")),
                         ] {
                             let r = ui.label(RichText::new(h).weak());
                             if !tip.is_empty() {
@@ -1464,7 +1588,7 @@ impl App {
                             ui.label(txt(plan.rng.hex(o.seed)));
                             ui.label(txt(format!("{}", o.advances)));
                             ui.label(txt(format!("{:.1}%", o.rank)));
-                            ui.label(txt(if o.no_key { format!("{:.0} no key", o.delta) } else { format!("{:.0}", o.delta) }));
+                            ui.label(txt(if o.no_key { trf!("{:.0} no key", "{:.0} 鍵なし", o.delta) } else { format!("{:.0}", o.delta) }));
                             ui.end_row();
                         }
                     });
@@ -1497,11 +1621,11 @@ impl App {
                             ui.painter().image(tex.id(), fit(pic, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                         }
                         None => {
-                            ui.painter().text(pic.min, egui::Align2::LEFT_TOP, e.render_error.clone().unwrap_or_else(|| "drawing…".into()), egui::FontId::proportional(14.0), Color32::GRAY);
+                            ui.painter().text(pic.min, egui::Align2::LEFT_TOP, e.render_error.clone().unwrap_or_else(|| tr!("drawing…", "描画中…").into()), egui::FontId::proportional(14.0), Color32::GRAY);
                         }
                     },
                     None => {
-                        ui.painter().text(pic.min, egui::Align2::LEFT_TOP, "drawing…", egui::FontId::proportional(14.0), Color32::GRAY);
+                        ui.painter().text(pic.min, egui::Align2::LEFT_TOP, tr!("drawing…", "描画中…"), egui::FontId::proportional(14.0), Color32::GRAY);
                     }
                 }
             }
@@ -1533,19 +1657,19 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             match ch.last_end.or(ch.anchor) {
                 Some(a) => {
-                    ui.label(RichText::new(if ch.anchor.is_some() { format!("confirmed seed {}", ch.rng.hex(a)) } else { format!("last seed read {}", ch.rng.hex(a)) }).monospace().weak())
-                        .on_hover_text("The next roll is searched near this state, so a roll with few readable digits still gives its seed.");
+                    ui.label(RichText::new(if ch.anchor.is_some() { trf!("confirmed seed {}", "確定シード {}", ch.rng.hex(a)) } else { trf!("last seed read {}", "最後に読み取ったシード {}", ch.rng.hex(a)) }).monospace().weak())
+                        .on_hover_text(tr!("The next roll is searched near this state, so a roll with few readable digits still gives its seed.", "次の結果画面はこの状態の近くから探すので、読み取れる数字が少なくてもシードを特定できます。"));
                 }
                 None => {
-                    ui.label(RichText::new("no seed yet").weak());
+                    ui.label(RichText::new(tr!("no seed yet", "シードはまだありません")).weak());
                 }
             }
-            ui.add(egui::TextEdit::singleline(&mut self.anchor_text).hint_text("seed (hex)").desired_width(150.0).font(egui::TextStyle::Monospace));
+            ui.add(egui::TextEdit::singleline(&mut self.anchor_text).hint_text(tr!("seed (hex)", "シード（16 進数）")).desired_width(150.0).font(egui::TextStyle::Monospace));
             let parsed = ch.rng.parse(&self.anchor_text);
             if ui
-                .add_enabled(parsed.is_some(), egui::Button::new("Confirm seed"))
-                .on_hover_text("A seed you know is correct: the next results screens are looked for near it.")
-                .on_disabled_hover_text("Type a seed (hex digits) in the box first")
+                .add_enabled(parsed.is_some(), egui::Button::new(tr!("Confirm seed", "シードを確定")))
+                .on_hover_text(tr!("A seed you know is correct: the next results screens are looked for near it.", "正しいと分かっているシードです。次の結果画面はその近くから探します。"))
+                .on_disabled_hover_text(tr!("Type a seed (hex digits) in the box first", "先に入力欄へシード（16 進数）を入力してください"))
                 .clicked()
             {
                 let mut s = shared.ch.lock().unwrap();
@@ -1555,9 +1679,9 @@ impl App {
                 self.anchor_text.clear();
             }
             if ui
-                .add_enabled(parsed.is_some(), egui::Button::new("Use as current seed"))
-                .on_hover_text("Pick levels as if the last results screen had ended on this seed. For when a results screen could not be read.")
-                .on_disabled_hover_text("Type a seed (hex digits) in the box first")
+                .add_enabled(parsed.is_some(), egui::Button::new(tr!("Use as current seed", "現在のシードとして使う")))
+                .on_hover_text(tr!("Pick levels as if the last results screen had ended on this seed. For when a results screen could not be read.", "直前の結果画面がこのシードで終わったものとして候補を作ります。結果画面を読み取れなかったとき用です。"))
+                .on_disabled_hover_text(tr!("Type a seed (hex digits) in the box first", "先に入力欄へシード（16 進数）を入力してください"))
                 .clicked()
             {
                 if let Some(e) = parsed {
@@ -1573,16 +1697,16 @@ impl App {
                     self.anchor_text.clear();
                 }
             }
-            if (ch.anchor.is_some() || ch.last_end.is_some()) && ui.small_button("Clear").clicked() {
+            if (ch.anchor.is_some() || ch.last_end.is_some()) && ui.small_button(tr!("Clear", "解除")).clicked() {
                 let mut s = shared.ch.lock().unwrap();
                 s.anchor = None;
                 s.last_end = None;
             }
             ui.separator();
             if ui
-                .add_enabled(ch.plan.is_some(), egui::Button::new("Title screen played (+1)"))
-                .on_hover_text("The game ran its title demo and came back (4505 random numbers later): pick again from there. The countdown restarts at the next fade.")
-                .on_disabled_hover_text("Needs a results screen read first")
+                .add_enabled(ch.plan.is_some(), egui::Button::new(tr!("Title screen played (+1)", "タイトル画面を経由 (+1)")))
+                .on_hover_text(tr!("The game ran its title demo and came back (4505 random numbers later): pick again from there. The countdown restarts at the next fade.", "ゲームがタイトルデモを流して戻ってきました（乱数 4505 個分）。そこから候補を作り直します。カウントダウンは次の暗転からやり直しです。"))
+                .on_disabled_hover_text(tr!("Needs a results screen read first", "先に結果画面を読み取る必要があります"))
                 .clicked()
             {
                 let mut s = shared.ch.lock().unwrap();
@@ -1599,49 +1723,58 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             let last = ch.run.last.unwrap_or(8);
-            ui.label(RichText::new(format!("Menu cursor on CH{last} {}", crate::chengine::level_name(last))).weak().size(12.0))
-                .on_hover_text("Where the level select's cursor is: the moves shown start from here. Shift-click a level in the grid to change it.");
+            ui.label(RichText::new(trf!("Menu cursor on CH{last} {}", "メニューのカーソル位置：CH{last} {}", crate::chengine::level_name(last))).weak().size(12.0))
+                .on_hover_text(tr!("Where the level select's cursor is: the moves shown start from here. Shift-click a level in the grid to change it.", "ステージ選択画面のカーソル位置です。表示されるカーソル移動はここが起点です。右の一覧でステージを Shift+クリックすると変更できます。"));
             if ch.title_loops > 0 {
-                ui.label(RichText::new(format!("title screens played: {}", ch.title_loops)).weak().size(12.0));
+                ui.label(RichText::new(trf!("title screens played: {}", "タイトル画面の経由回数: {}", ch.title_loops)).weak().size(12.0));
             }
             if let Some((elapsed, delta)) = ch.delta(status.idx).filter(|_| ch.mode.realtime()) {
                 let (m, sec) = ((elapsed / 60.0) as u64, elapsed % 60.0);
-                ui.label(RichText::new(format!("run {m}:{sec:04.1}")).monospace());
-                ui.label(RichText::new(format!("{delta:+.0} s vs splits")).monospace().color(if delta <= 0.0 { GOOD } else { WARN }))
-                    .on_hover_text("Time since the run's first level enter, against the summed splits of the levels played.");
+                ui.label(RichText::new(trf!("run {m}:{sec:04.1}", "ラン {m}:{sec:04.1}")).monospace());
+                ui.label(RichText::new(trf!("{delta:+.0} s vs splits", "区間比 {delta:+.0} 秒")).monospace().color(if delta <= 0.0 { GOOD } else { WARN }))
+                    .on_hover_text(tr!("Time since the run's first level enter, against the summed splits of the levels played.", "ランで最初のステージに入ってからの経過時間と、プレイ済みステージの区間タイムの合計との差です。"));
             }
         });
     }
 }
 
 fn step_category(ui: &mut egui::Ui, w: &mut Wizard) {
-    ui.label(RichText::new("What are you running?").size(18.0));
+    ui.label(RichText::new(tr!("What are you running?", "どのカテゴリーを走りますか？")).size(18.0));
     ui.add_space(6.0);
     for c in Category::ALL {
         ui.radio_value(&mut w.category, c, RichText::new(c.label()).size(16.0));
     }
     if w.category.challenge().is_some() {
         ui.label(
-            RichText::new("Challenge Mode reads the score roll on each results screen and lists the levels and seeds to aim for, with when to press A. Menu timing is CaveGen's (30 fps).")
+            RichText::new(tr!(
+                "Challenge Mode reads the score roll on each results screen and lists the levels and seeds to aim for, with when to press A. Menu timing is CaveGen's (30 fps).",
+                "チャレンジモードでは、結果画面ごとにスコアの回転を読み取り、狙うステージとシード、A を押すタイミングを表示します。メニューのタイミングは CaveGen のもの（30 fps）です。"
+            ))
                 .weak(),
         );
     }
     ui.add_space(12.0);
-    ui.label(RichText::new("Console").size(16.0));
+    ui.label(RichText::new(tr!("Console", "本体")).size(16.0));
     for g in [Gen::Gc, Gen::Switch] {
         ui.radio_value(&mut w.console, g, g.label());
     }
     if w.console == Gen::Switch {
-        ui.label(RichText::new("Pikmin 2 HD uses another random number generator (musl's, 64-bit seeds). Layouts follow CaveGen3's Switch mode; menu timing is assumed the same as GameCube's.").weak());
+        ui.label(
+            RichText::new(tr!(
+                "Pikmin 2 HD uses another random number generator (musl's, 64-bit seeds). Layouts follow CaveGen3's Switch mode; menu timing is assumed the same as GameCube's.",
+                "ピクミン2 HD は別の乱数生成器（musl のもの、64 ビットのシード）を使います。地形は CaveGen3 の Switch モードに従います。メニューのタイミングはゲームキューブ版と同じと仮定しています。"
+            ))
+            .weak(),
+        );
     }
     ui.add_space(12.0);
-    ui.label(RichText::new("Game language").size(16.0));
+    ui.label(RichText::new(tr!("Game language", "ゲームの言語")).size(16.0)).on_hover_text(tr!("The language of the cave names on screen (not this tool's language)", "画面に出る洞窟名の言語です（このツールの表示言語とは別です）"));
     for l in Language::ALL {
         ui.radio_value(&mut w.language, l, l.label());
     }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        ui.label("Profile name");
+        ui.label(tr!("Profile name", "プロファイル名"));
         ui.text_edit_singleline(&mut w.name);
     });
 }
@@ -1670,6 +1803,7 @@ fn add_japanese_font(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
     ];
     let Some(bytes) = FILES.iter().find_map(|f| std::fs::read(f).ok()) else { return };
+    i18n::set_ja_font(true);
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("japanese".into(), Arc::new(egui::FontData::from_owned(bytes)));
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {

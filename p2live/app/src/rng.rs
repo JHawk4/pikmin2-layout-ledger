@@ -67,8 +67,8 @@ impl Gen {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Gen::Gc => "GameCube / Wii / Wii U",
-            Gen::Switch => "Switch (Pikmin 2 HD)",
+            Gen::Gc => crate::i18n::tr!("GameCube / Wii / Wii U", "ゲームキューブ / Wii / Wii U"),
+            Gen::Switch => crate::i18n::tr!("Switch (Pikmin 2 HD)", "Switch（ピクミン2 HD）"),
         }
     }
     /// The seeds the manip works with: 31 bits on GC (CaveGen's), all 64 on Switch.

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{Crop, SourceSpec};
+use crate::i18n::{tr, UiLang};
 use crate::rng::Gen;
 use crate::manip::{ChMode, ManipSettings};
 
@@ -32,12 +33,12 @@ impl Category {
     pub const ALL: [Category; 6] = [Category::Pod, Category::At, Category::Attk, Category::Key, Category::Cmat, Category::K700];
     pub fn label(self) -> &'static str {
         match self {
-            Category::Pod => "Pay Off Debt",
-            Category::At => "All Treasures",
-            Category::Attk => "Challenge Mode: score attack (attk)",
-            Category::Key => "Challenge Mode: all levels, key (key)",
-            Category::Cmat => "Challenge Mode: all levels, treasures (cmat)",
-            Category::K700 => "Challenge Mode: 700k",
+            Category::Pod => tr!("Pay Off Debt", "借金返済"),
+            Category::At => tr!("All Treasures", "お宝全回収"),
+            Category::Attk => tr!("Challenge Mode: score attack (attk)", "チャレンジモード：スコアアタック (attk)"),
+            Category::Key => tr!("Challenge Mode: all levels, key (key)", "チャレンジモード：全ステージ・鍵 (key)"),
+            Category::Cmat => tr!("Challenge Mode: all levels, treasures (cmat)", "チャレンジモード：全ステージ・全お宝 (cmat)"),
+            Category::K700 => tr!("Challenge Mode: 700k", "チャレンジモード：700k"),
         }
     }
     pub fn judge(self) -> &'static str {
@@ -72,9 +73,9 @@ impl Language {
     pub const ALL: [Language; 3] = [Language::Auto, Language::En, Language::Ja];
     pub fn label(self) -> &'static str {
         match self {
-            Language::Auto => "Detect automatically",
-            Language::En => "English (USA / Europe)",
-            Language::Ja => "Japanese",
+            Language::Auto => tr!("Detect automatically", "自動で判別"),
+            Language::En => tr!("English (USA / Europe)", "英語（北米版・欧州版）"),
+            Language::Ja => tr!("Japanese", "日本語（日本版）"),
         }
     }
 }
@@ -114,6 +115,9 @@ pub struct Profile {
     /// The console: its `rand()` decides seeds and layouts (Switch: Pikmin 2 HD)
     #[serde(default)]
     pub console: Gen,
+    /// The interface's language (not the game's)
+    #[serde(default)]
+    pub ui_lang: UiLang,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

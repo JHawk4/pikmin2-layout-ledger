@@ -94,8 +94,8 @@ impl SourceSpec {
     pub fn label(&self) -> String {
         match self {
             SourceSpec::Camera { name } => name.clone(),
-            SourceSpec::Video { path } if is_link(path) => format!("link: {path}"),
-            SourceSpec::Video { path } => format!("video: {}", std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()),
+            SourceSpec::Video { path } if is_link(path) => crate::i18n::trf!("link: {path}", "リンク: {path}"),
+            SourceSpec::Video { path } => crate::i18n::trf!("video: {}", "動画: {}", std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()),
         }
     }
 }
@@ -165,7 +165,7 @@ impl Source {
                 Ok(Source { rx, fps: cam.fps, w: cam.w, h: cam.h, video: None, _keep: Keep::Camera(cam) })
             }
             #[cfg(not(windows))]
-            SourceSpec::Camera { .. } => Err("cameras are only supported on Windows so far".into()),
+            SourceSpec::Camera { .. } => Err(crate::i18n::tr!("cameras are only supported on Windows so far", "カメラ入力は今のところ Windows のみ対応です").into()),
             SourceSpec::Video { path } => open_video(path, start_s, speed),
         }
     }
@@ -224,10 +224,16 @@ fn resolve_link(url: &str) -> Result<String, String> {
                 if let Some(l) = text.lines().map(|l| l.trim()).find(|l| std::path::Path::new(l).is_file()) {
                     return Ok(l.to_string());
                 }
-                last = "yt-dlp did not say where it put the video".into();
+                last = crate::i18n::tr!("yt-dlp did not say where it put the video", "yt-dlp が動画の保存先を返しませんでした").into();
             }
             Ok(o) => last = String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("yt-dlp failed").to_string(),
-            Err(_) => last = "links need yt-dlp: install it (winget install yt-dlp.yt-dlp) or put yt-dlp.exe next to p2live-app.exe".into(),
+            Err(_) => {
+                last = crate::i18n::tr!(
+                    "links need yt-dlp: install it (winget install yt-dlp.yt-dlp) or put yt-dlp.exe next to layout-lens.exe",
+                    "リンクには yt-dlp が必要です。インストールするか（winget install yt-dlp.yt-dlp）、yt-dlp.exe を layout-lens.exe と同じフォルダに置いてください"
+                )
+                .into()
+            }
         }
     }
     Err(last)
@@ -236,17 +242,17 @@ fn resolve_link(url: &str) -> Result<String, String> {
 fn open_video(path: &str, start_s: f64, speed: u32) -> Result<Source, String> {
     let link = is_link(path);
     let input = if link { resolve_link(path)? } else { path.to_string() };
-    let info = p2live::video::probe(&input).map_err(|e| format!("reading {path} (is ffmpeg installed?): {e}"))?;
+    let info = p2live::video::probe(&input).map_err(|e| crate::i18n::trf!("reading {path} (is ffmpeg installed?): {e}", "{path} を読み込めません（ffmpeg はインストール済みですか？）: {e}"))?;
     let (w, h) = (info.w, info.h);
     if w == 0 || h == 0 {
-        return Err(format!("no video found in {path} (is ffmpeg installed?)"));
+        return Err(crate::i18n::trf!("no video found in {path} (is ffmpeg installed?)", "{path} に映像がありません（ffmpeg はインストール済みですか？）"));
     }
     let duration_s = info.frames as f64 / info.fps.max(1.0);
     let start_s = start_s.clamp(0.0, (duration_s - 1.0).max(0.0));
     let mut cmd = Command::new(std::env::var("P2LIVE_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()));
     cmd.args(["-v", "error", "-nostdin"]);
     cmd.args(["-ss", &format!("{start_s:.3}"), "-i", &input, "-an", "-vf", "scale=in_color_matrix=bt601", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
-    let mut child = no_window(&mut cmd).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("starting ffmpeg: {e}"))?;
+    let mut child = no_window(&mut cmd).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| crate::i18n::trf!("starting ffmpeg: {e}", "ffmpeg を起動できません: {e}"))?;
     let mut out = child.stdout.take().unwrap();
     let ctl = Arc::new(VideoCtl { speed: AtomicU32::new(speed), frames: AtomicU64::new(0), start_s, duration_s, ended: AtomicBool::new(false), paused: AtomicBool::new(false) });
     let (tx, rx) = sync_channel(QUEUE);
