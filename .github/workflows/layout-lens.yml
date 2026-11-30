@@ -74,6 +74,7 @@ jobs:
         run: |
           mkdir -p dist pkg/layout-lens
           cp p2live/app/target/release/layout-lens pkg/layout-lens/
+          strip pkg/layout-lens/layout-lens
           cat > pkg/layout-lens/README-linux.txt <<'EOF'
           Layout Lens for Linux (x86-64). Not yet run by anyone: please report what happens.
 
@@ -97,6 +98,7 @@ jobs:
           APP="pkg/Layout Lens.app"
           mkdir -p dist "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp p2live/app/target/release/layout-lens "$APP/Contents/MacOS/layout-lens"
+          strip -x "$APP/Contents/MacOS/layout-lens"
           # the icon: assets/icon.png at the sizes an .icns holds
           ICONSET=pkg/icon.iconset
           mkdir -p "$ICONSET"
