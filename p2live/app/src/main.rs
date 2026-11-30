@@ -26,6 +26,7 @@ mod feed;
 mod rng;
 mod gui;
 mod i18n;
+mod luck;
 mod manip;
 mod server;
 mod settings;

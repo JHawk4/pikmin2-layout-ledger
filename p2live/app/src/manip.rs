@@ -279,6 +279,8 @@ pub struct ManipSettings {
     pub levels_to_ignore: Vec<usize>,
     /// score attack: only layouts in the best this-many percent
     pub rank_threshold: f64,
+    /// score attack: the same, for single levels (CH number -> percent)
+    pub rank_by_level: std::collections::BTreeMap<usize, f64>,
     /// score attack: how far ahead (seconds of menu waiting) seeds are considered
     pub max_wait_s: f64,
     /// full-game modes: seconds of menu waiting considered for the first level
@@ -304,12 +306,20 @@ pub struct ManipSettings {
     pub detect_title_loops: bool,
 }
 
+impl ManipSettings {
+    /// Score attack: the best-percent threshold of level `l`.
+    pub fn rank_for(&self, l: usize) -> f64 {
+        self.rank_by_level.get(&l).copied().unwrap_or(self.rank_threshold)
+    }
+}
+
 impl Default for ManipSettings {
     fn default() -> Self {
         ManipSettings {
             levels_to_play: vec![4, 9, 10, 12, 24, 27],
             levels_to_ignore: vec![1, 2, 3, 5, 6, 7, 11, 13, 14, 16, 17, 19, 22, 23, 25, 26, 30],
             rank_threshold: 3.0,
+            rank_by_level: Default::default(),
             max_wait_s: 180.0,
             first_level_wait_s: 180.0,
             give_up_per_second_vol: 0.5,
@@ -543,14 +553,15 @@ pub fn plan(inp: &PlanInput, run: &RunState, cfg: &ManipSettings) -> Result<Plan
                 (delta, wait + remaining + delta - orpg + if run.played.contains(&l) { 1000.0 } else { 0.0 })
             } else {
                 let delta = score - st.top;
-                let mut t = delta + (rank - cfg.rank_threshold);
+                let thr = cfg.rank_for(l);
+                let mut t = delta + (rank - thr);
                 if cfg.levels_to_play.contains(&l) {
                     t -= 15.0;
                 }
                 if cfg.levels_to_ignore.contains(&l) || run.played.contains(&l) {
                     t += 100000.0;
                 }
-                if rank > cfg.rank_threshold {
+                if rank > thr {
                     t += 100000.0;
                 }
                 (delta, t)
@@ -559,13 +570,17 @@ pub fn plan(inp: &PlanInput, run: &RunState, cfg: &ManipSettings) -> Result<Plan
         }
     }
     options.sort_by(|a, b| a.cost.partial_cmp(&b.cost).unwrap());
-    // (the window shows the first `options_shown` of these)
+    // the best 30 (the window shows the first `options_shown`), then each other level's best, so
+    // the runner can say which level they play
     let show = 30;
-    let mut out = Vec::new();
+    let mut out: Vec<Option_> = Vec::new();
     for mut o in options {
         // score attack: ignored and played levels and layouts outside the rank threshold are out
-        if out.len() >= show || (!mode.realtime() && o.cost >= 50000.0) {
+        if !mode.realtime() && o.cost >= 50000.0 {
             break;
+        }
+        if out.len() >= show && out.iter().any(|x| x.level == o.level) {
+            continue;
         }
         let (f, w) = best_timing(g, o.level, start, o.seed, o.advances as i64);
         if w <= cfg.frames_needed_for_window || f + w / 2 < cfg.frames_to_select_level + scroll(o.level).0 {

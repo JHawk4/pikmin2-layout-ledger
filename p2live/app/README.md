@@ -1,7 +1,7 @@
 # Layout Lens
 
 Live Pikmin 2 layouts for a runner's stream: the `p2live` seed detector on the OBS Virtual Camera,
-with a setup wizard, saved profiles, the layout drawn by CaveGen3, and an OBS Browser Source.
+with a setup wizard, saved profiles and the layout drawn by CaveGen3.
 Milestone 3 of `docs/realtime-obs.md`.
 
 ```bash
@@ -35,11 +35,9 @@ per profile. It is separate from the game's language.
    3. **Category** (Pay Off Debt, All Treasures or a Challenge Mode category), **console**
       (GameCube/Wii/Wii U or Switch) **and game language** (or detect automatically).
    4. **Check.** Enter any cave; its seed and layout show.
-3. **For the stream:**
-   - Click **Copy Browser Source URL**: `http://127.0.0.1:8787/`.
-   - In OBS, add Sources › + › Browser with that URL.
-   - The page is transparent and shows the newest layout with its sublevel and seed. Add
-     `?caption=0` to the URL to hide the text, or `?size=N` to set the text size.
+3. **Under the input's picture** (right pane): the input's state and what the detector is doing
+   (watching for a cave name, reading it; in Challenge Mode the results screen, the roll being
+   read, the levels being judged, the wait for the level select).
 
 The settings are saved next to the exe (`p2live-settings.json`, or `%APPDATA%\p2live` when that
 folder is not writable). Later starts go straight to the main view.
@@ -48,12 +46,13 @@ folder is not writable). Later starts go straight to the main view.
   been read, later screens read about ten times faster.
 - **Setup…** changes the current profile.
 - **New run** clears the run, so the next seed is not chained to the last one.
-- **Anchor** (story): click **✔ Right seed: anchor** on a sublevel, or type a layout seed under
-  Anchor. The next sublevels are searched just after it first, which is faster and needs fewer
-  letters, and it moves along with each sure seed. A seed found that way says "near the anchor".
-
-- **✔ This layout is correct** confirms a seed; the next sublevels are looked for just after
-  it first.
+- **✔ This layout is correct** confirms a seed (the anchor): the next sublevels are searched
+  just after it first, which is faster and needs fewer letters, and it moves along with each sure
+  seed. Seeds are not typed in.
+- **Layout luck** (story): each layout is placed among CaveGen's 1000 random layouts of its
+  sublevel by the category's judge (pod or at; `data/story_rank_file.txt`, from CaveGen's
+  rank file). The header says "better than N% of layouts" and the seconds it saves (−) or loses
+  (+) against the median one; the run list has the seconds per sublevel and their sum.
 - **◀ ▶ next to a seed** show the layout one RNG state earlier or later, for when the game took
   an extra draw. The count shows beside the seed; "reset" goes back. Marking the seed right
   (the anchor) uses the one shown.
@@ -110,7 +109,8 @@ These modes are CaveGen's real-time manip (`Manip.java`, `Seed.java`), ported:
    1000 for the Pikmin dive. This checks out on cmal04, where Cryptic Cavern 1 = `0F129F12`.
    - Ranks come from CaveGen's rank file.
    - **attk** (score attack): levels marked P are preferred, and levels marked I are left out.
-     Only layouts in the best `rank threshold` % are shown.
+     Only layouts in the best `rank threshold` % are shown; **Best % per level** under the grid
+     sets it level by level.
    - **key, cmat, 700k** (all levels): the wait and the scrolling are counted, along with the
      layout against the level's average and the volatility of the floors after it. A times
      table adds the expected cost of the levels still to play (see **Times tables** below).
@@ -124,6 +124,9 @@ These modes are CaveGen's real-time manip (`Manip.java`, `Seed.java`), ported:
 3. **When to press A.** The best option shows large: the level, the menu moves from the cursor
    (U/D/L/R) and a countdown to its window, with its seed and rank on a line below and its
    layout filling the rest of the view.
+   - It stays picked when its window passes. **Playing:** lists every level at its best seed;
+     choose the one you go to and its timing and layout show instead. The choice is kept when
+     the plan is made again (a setting, a level marked played, seed ±1).
    - **Options listed** (Manip settings, default 1) adds a table of the next best options above
      the layout; click a row to pick it.
    - **Layouts drawn** (default 1) draws that many layouts side by side: the picked one, then
@@ -136,7 +139,7 @@ These modes are CaveGen's real-time manip (`Manip.java`, `Seed.java`), ported:
    - Getting the seed before the target means the delay is too high; after it, too low.
 4. **Level enters and played levels.** The floor's title card (the level's name in orange on
    black, CaveGen's "red" test, plus a dark-picture check) for 10 game frames is a level enter.
-   The option picked in the list (the top one unless you clicked another) is then marked played,
+   The level under **Playing:** (the best one unless you chose another) is then marked played,
    and the cursor moves to it. With no level enter seen, the next results screen marks it. Click
    the level grid to fix it: a level the runner played without a plan (the run's first) is marked
    by a click.

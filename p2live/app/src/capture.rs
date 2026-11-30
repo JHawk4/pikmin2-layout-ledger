@@ -120,6 +120,8 @@ pub struct VideoCtl {
     pub duration_s: f64,
     pub ended: AtomicBool,
     pub paused: AtomicBool,
+    /// the source is being closed
+    pub closed: AtomicBool,
 }
 
 /// A running source: frames arrive on `rx`; dropping it stops the source.
@@ -138,12 +140,14 @@ enum Keep {
     Camera(#[allow(dead_code)] crate::dshow::Camera),
     #[cfg(not(windows))]
     Camera(#[allow(dead_code)] crate::camera::Camera),
-    Video(Child, Option<JoinHandle<()>>),
+    Video(Child, Option<JoinHandle<()>>, Arc<VideoCtl>),
 }
 
 impl Drop for Keep {
     fn drop(&mut self) {
-        if let Keep::Video(child, t) = self {
+        if let Keep::Video(child, t, ctl) = self {
+            // (a paused reader waits in a loop: let it out)
+            ctl.closed.store(true, Ordering::SeqCst);
             let _ = child.kill();
             let _ = child.wait();
             if let Some(t) = t.take() {
@@ -260,7 +264,7 @@ fn open_video(path: &str, start_s: f64, speed: u32) -> Result<Source, String> {
     cmd.args(["-ss", &format!("{start_s:.3}"), "-i", &input, "-an", "-vf", "scale=in_color_matrix=bt601", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     let mut child = no_window(&mut cmd).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| crate::i18n::trf!("starting ffmpeg: {e}", "ffmpeg を起動できません: {e}"))?;
     let mut out = child.stdout.take().unwrap();
-    let ctl = Arc::new(VideoCtl { speed: AtomicU32::new(speed), frames: AtomicU64::new(0), start_s, duration_s, ended: AtomicBool::new(false), paused: AtomicBool::new(false) });
+    let ctl = Arc::new(VideoCtl { speed: AtomicU32::new(speed), frames: AtomicU64::new(0), start_s, duration_s, ended: AtomicBool::new(false), paused: AtomicBool::new(false), closed: AtomicBool::new(false) });
     let (tx, rx) = sync_channel(QUEUE);
     let (c, fps) = (ctl.clone(), info.fps.max(1.0));
     let t = std::thread::spawn(move || {
@@ -273,7 +277,7 @@ fn open_video(path: &str, start_s: f64, speed: u32) -> Result<Source, String> {
                 break;
             }
             let mut waited = false;
-            while c.paused.load(Ordering::Relaxed) {
+            while c.paused.load(Ordering::Relaxed) && !c.closed.load(Ordering::Relaxed) {
                 waited = true;
                 std::thread::sleep(Duration::from_millis(30));
             }
@@ -299,5 +303,5 @@ fn open_video(path: &str, start_s: f64, speed: u32) -> Result<Source, String> {
             c.frames.fetch_add(1, Ordering::Relaxed);
         }
     });
-    Ok(Source { rx, fps: info.fps, w, h, video: Some(ctl), _keep: Keep::Video(child, Some(t)) })
+    Ok(Source { rx, fps: info.fps, w, h, video: Some(ctl.clone()), _keep: Keep::Video(child, Some(t), ctl) })
 }

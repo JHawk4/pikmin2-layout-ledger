@@ -79,8 +79,11 @@ pub struct ChState {
     pub error: Option<String>,
     /// capture index of frame 0 ("Don't Save") of the plan's menu timing
     pub frame0: Option<usize>,
-    /// the option the runner picked (index into the plan's options)
+    /// the option the runner picked (index into the plan's options); the best one unless they
+    /// chose another
     pub selected: usize,
+    /// the runner chose `selected` themself
+    pub chosen: bool,
     pub on_results: bool,
     pub screens: usize,
     /// a state the user marked as known: the next roll is searched near it
@@ -124,6 +127,7 @@ impl ChState {
             error: None,
             frame0: None,
             selected: 0,
+            chosen: false,
             on_results: false,
             screens: 0,
             anchor: None,
@@ -186,8 +190,11 @@ pub fn spawn_plan(st: &Arc<Mutex<ChState>>, end: u64, title_loops: usize, repain
             s.busy = None;
             match p {
                 Ok(p) => {
+                    // the same results screen planned again (settings, a level marked played, a
+                    // seed step): the level the runner said they play stays picked
+                    let keep = s.plan.as_ref().and_then(|o| o.options.get(s.selected)).map(|o| o.level).filter(|_| s.chosen);
+                    s.selected = keep.and_then(|l| p.options.iter().position(|o| o.level == l)).unwrap_or(0);
                     s.plan = Some(p);
-                    s.selected = 0;
                     s.error = None;
                 }
                 Err(e) => s.error = Some(e),
@@ -449,6 +456,7 @@ impl ChPipe {
             // that plan was for the last roll: a level enter before the new plan must not use it
             s.plan = None;
             s.selected = 0;
+            s.chosen = false;
             s.frame0 = None;
             s.fades = 0;
             s.title_loops = 0;
