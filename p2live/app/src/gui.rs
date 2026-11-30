@@ -35,6 +35,12 @@ pub struct App {
     anchor_text: String,
     /// the video position being dragged to (seconds)
     seek_drag: Option<f64>,
+    /// Challenge Mode: plan again at this time (settings or played levels changed)
+    replan_at: Option<Instant>,
+    /// the splits being typed (they are applied when all 30 parse)
+    splits_text: Option<String>,
+    /// "Delete profile" was clicked: waiting for the yes
+    confirm_delete: bool,
 }
 
 enum Screen {
@@ -79,7 +85,7 @@ impl App {
         let engine = Engine::start(Box::new(move || ctx.request_repaint()));
         let settings = Settings::load();
         let overlay = server::start(engine.shared.clone(), settings.port);
-        let mut app = App { engine, settings, overlay, screen: Screen::Main, preview: None, layout: Default::default(), selected: None, toast: None, show_log: false, saved_hint: None, anchor_text: String::new(), seek_drag: None };
+        let mut app = App { engine, settings, overlay, screen: Screen::Main, preview: None, layout: Default::default(), selected: None, toast: None, show_log: false, saved_hint: None, anchor_text: String::new(), seek_drag: None, replan_at: None, splits_text: None, confirm_delete: false };
         match app.settings.profile().cloned() {
             Some(p) => app.start_profile(&p),
             None => app.screen = Screen::Wizard(app.new_wizard(None)),
@@ -90,7 +96,7 @@ impl App {
     fn new_wizard(&self, editing: Option<usize>) -> Wizard {
         let cams = cameras();
         let p = editing.and_then(|i| self.settings.profiles.get(i));
-        let source = p.map(|p| p.source.clone()).or_else(|| cams.first().map(|c| SourceSpec::Camera { name: c.clone() }));
+        let source = p.map(|p| p.source.clone()).or_else(|| cams.iter().find(|c| c.to_lowercase().contains("obs")).map(|c| SourceSpec::Camera { name: c.clone() }));
         let video_path = match &source {
             Some(SourceSpec::Video { path }) => path.clone(),
             _ => String::new(),
@@ -347,7 +353,9 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| match w.step {
             0 => self.step_input(ui, ctx, w, &status),
             1 => self.step_crop(ui, ctx, w),
-            2 => step_category(ui, w),
+            2 => {
+                egui::ScrollArea::vertical().id_salt("catstep").show(ui, |ui| step_category(ui, w));
+            }
             _ => self.step_check(ui, ctx, w, &status),
         });
         done
@@ -378,9 +386,11 @@ impl App {
                 }
                 ui.add_space(10.0);
                 let mut play = false;
+                let mut focus_path = false;
                 if ui.radio(w.video_picked, "A video file or a YouTube link (a recorded run)").clicked() {
                     w.video_picked = true;
                     play = true;
+                    focus_path = w.video_path.trim().is_empty();
                 }
                 // a file dropped on the window
                 if let Some(p) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
@@ -390,7 +400,7 @@ impl App {
                 }
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut w.video_path).hint_text("C:\\path\\to\\run.mp4 or https://youtu.be/…").desired_width(240.0));
-                    if w.video_picked && w.video_path.trim().is_empty() && !r.has_focus() {
+                    if focus_path {
                         r.request_focus();
                     }
                     if ui.button("Browse…").clicked() {
@@ -408,8 +418,13 @@ impl App {
                 if w.video_picked && w.video_path.trim().is_empty() {
                     ui.label(RichText::new("Browse, drop a file on this window, or paste a path or a YouTube link.").weak());
                 }
-                if w.video_picked {
-                    ui.label(RichText::new("Needs ffmpeg; links also need yt-dlp.").weak().size(12.0));
+                if w.video_picked && !have_ffmpeg() {
+                    ui.colored_label(WARN, "ffmpeg was not found. Videos need it: install it (in a terminal: winget install Gyan.FFmpeg), then start Layout Lens again.");
+                    if ui.small_button("Copy the install command").clicked() {
+                        ctx.copy_text("winget install Gyan.FFmpeg".into());
+                    }
+                } else if w.video_picked {
+                    ui.label(RichText::new("Links also need yt-dlp (winget install yt-dlp.yt-dlp).").weak().size(12.0));
                 }
                 if play && !w.video_path.trim().is_empty() {
                     pick = Some(SourceSpec::Video { path: w.video_path.trim().trim_matches('"').to_string() });
@@ -461,7 +476,7 @@ impl App {
             }
         }
         ui.label(RichText::new("Where is the game in the picture?").size(18.0));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if w.crop_edited {
                 ui.label("Drag the corners or the box to fit the game picture exactly (no borders, no timer).");
             } else if found.is_some() {
@@ -599,13 +614,16 @@ impl App {
         ui.label(RichText::new("Enter any cave").size(18.0));
         ui.label("Go into a cave (or load a save in front of one). When the cave's name falls in, the seed and layout show here. You can also finish now and check later.");
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let read = self.engine.shared.current();
             let (txt, col) = if status.on_entry_screen {
-                ("• cave name on screen, reading…", ACCENT)
+                ("• cave name on screen, reading…".to_string(), ACCENT)
+            } else if let Some(e) = &read {
+                (format!("✔ Read {}: seed {}", e.title(), e.seed_text()), GOOD)
             } else if status.screens > 0 {
-                ("✔ saw a cave name screen", GOOD)
+                ("Saw a cave name but could not read a seed. Check the game picture (step 2), and the console and game language (step 3).".to_string(), WARN)
             } else {
-                ("waiting for a cave name screen…", Color32::GRAY)
+                ("waiting for a cave name screen…".to_string(), Color32::GRAY)
             };
             ui.colored_label(col, RichText::new(txt).size(16.0));
             if status.received_fps == 0.0 {
@@ -689,7 +707,7 @@ impl App {
             ui.label(RichText::new(e.seed_text()).monospace().size(20.0).color(if sure { GOOD } else { WARN }));
             ui.label(RichText::new(format!("{}{}{}", e.confidence, if e.chained { ", chained" } else { "" }, if e.anchored { ", near the anchor" } else { "" })).weak());
             if let Some(s) = e.score {
-                ui.label(RichText::new(format!("judge {s:.0}")).weak());
+                ui.label(RichText::new(format!("score {s:.0}")).weak()).on_hover_text("CaveGen's estimate for this layout; lower is better");
             }
             if let Some(seed) = e.layout_seed {
                 if !e.cave.starts_with("CH") {
@@ -709,8 +727,8 @@ impl App {
                     let is_anchor = *self.engine.shared.anchor.lock().unwrap() == Some(seed);
                     if !is_anchor
                         && ui
-                            .small_button("✔ Right seed: anchor")
-                            .on_hover_text("Mark this seed as right. The next sublevels are searched just after it first: faster, and fewer letters are needed.")
+                            .small_button("✔ This layout is correct")
+                            .on_hover_text("Confirm this seed. The next sublevels are then found faster and more reliably, starting from it.")
                             .clicked()
                     {
                         self.engine.send(Cmd::Anchor(Some(seed)));
@@ -728,7 +746,7 @@ impl App {
         let profile = self.settings.profile().cloned();
         egui::Panel::top("bar").show(ui, |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let names: Vec<String> = self.settings.profiles.iter().map(|p| p.name.clone()).collect();
                 let mut active = self.settings.active.unwrap_or(0);
                 egui::ComboBox::from_id_salt("profile")
@@ -750,9 +768,32 @@ impl App {
                     self.keep_hint();
                     self.screen = Screen::Wizard(self.new_wizard(self.settings.active));
                 }
-                if ui.button("New profile…").clicked() {
+                if ui.button("New profile…").on_hover_text("Set up another input or category; this one is kept").clicked() {
                     self.keep_hint();
                     self.screen = Screen::Wizard(self.new_wizard(None));
+                }
+                if self.settings.profiles.len() > 1 {
+                    if !self.confirm_delete {
+                        if ui.button("Delete profile").on_hover_text("Remove the profile picked on the left").clicked() {
+                            self.confirm_delete = true;
+                        }
+                    } else {
+                        ui.colored_label(WARN, "Delete this profile?");
+                        if ui.button("Yes, delete").clicked() {
+                            self.confirm_delete = false;
+                            if let Some(i) = self.settings.active.filter(|i| *i < self.settings.profiles.len()) {
+                                self.settings.profiles.remove(i);
+                                self.settings.active = Some(0);
+                                self.save();
+                                let p = self.settings.profiles[0].clone();
+                                self.engine.send(Cmd::NewRun);
+                                self.start_profile(&p);
+                            }
+                        }
+                        if ui.button("No").clicked() {
+                            self.confirm_delete = false;
+                        }
+                    }
                 }
                 if ui.button("Open video…").on_hover_text("Read the seeds of a recorded run: a video file, or a YouTube link pasted in the setup's first step").clicked() {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Video", &VIDEO_EXT).pick_file() {
@@ -768,7 +809,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button("New run").on_hover_text("Clear the sublevels so far (the next seed is not linked to the last one)").clicked() {
+                if ui.button("New run").on_hover_text("Start over: clears this run's sublevels (in Challenge Mode: the levels played, the seeds read and the clock). The next seed is not linked to the last one.").clicked() {
                     self.engine.send(Cmd::NewRun);
                     self.selected = None;
                 }
@@ -778,14 +819,23 @@ impl App {
                     self.toast(format!("Copied {}", self.overlay.url()));
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let input = status.source.clone().unwrap_or_else(|| "no input".into());
                 if let Some(e) = &status.error {
                     ui.colored_label(WARN, format!("{input}: {e}"));
                 } else if status.received_fps > 0.0 {
                     ui.colored_label(GOOD, format!("• {input}  {}×{}  {:.0} fps", status.w, status.h, status.received_fps));
                 } else {
-                    ui.colored_label(WARN, format!("• {input}: no frames (is the virtual camera started?)"));
+                    let video = matches!(profile.as_ref().map(|p| &p.source), Some(SourceSpec::Video { .. }));
+                    if status.opening {
+                        ui.colored_label(ACCENT, format!("• {input}: opening…"));
+                    } else if video && status.video_ended {
+                        ui.colored_label(ACCENT, format!("• {input}: end of the video"));
+                    } else if video {
+                        ui.colored_label(WARN, format!("• {input}: no picture from the video"));
+                    } else {
+                        ui.colored_label(WARN, format!("• {input}: no picture. In OBS, click Start Virtual Camera"));
+                    }
                 }
                 if let Some(p) = &profile {
                     if status.w > 0 && (status.w, status.h) != p.frame_size {
@@ -839,10 +889,16 @@ impl App {
                 }
                 for e in &entries {
                     let sure = e.confidence == "high" || e.chained;
-                    let text = format!("{:<24} {}", e.title(), e.seed_text());
                     let col = if e.layout_seed.is_none() { Color32::GRAY } else if sure { Color32::LIGHT_GRAY } else { WARN };
                     let picked = self.selected == Some(e.key);
-                    if ui.selectable_label(picked, RichText::new(text).monospace().color(col)).clicked() {
+                    let mut clicked = false;
+                    ui.horizontal(|ui| {
+                        clicked |= ui.selectable_label(picked, RichText::new(e.title()).color(col)).clicked();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            clicked |= ui.selectable_label(picked, RichText::new(e.seed_text()).monospace().size(if e.seed_text().len() > 8 { 11.0 } else { 13.0 }).color(col)).clicked();
+                        });
+                    });
+                    if clicked {
                         self.selected = if picked { None } else { Some(e.key) };
                     }
                 }
@@ -850,16 +906,7 @@ impl App {
             ui.separator();
             self.story_anchor_ui(ui, profile.as_ref().map(|p| p.console).unwrap_or_default());
             ui.separator();
-            if let Some(i) = self.settings.active {
-                let mut view = self.settings.profiles[i].view.clone();
-                ui.checkbox(&mut view.quick_glance, "QuickGlance (discs behind what matters)");
-                ui.checkbox(&mut view.pretty, "Pretty (floor pictures)");
-                if view != self.settings.profiles[i].view {
-                    self.settings.profiles[i].view = view.clone();
-                    self.save();
-                    self.engine.send(Cmd::View(view));
-                }
-            }
+            self.view_options_ui(ui);
             ui.separator();
             egui::CollapsingHeader::new("Input").default_open(true).show(ui, |ui| {
                 if let (Some((tex, size)), Some(p)) = (self.preview_texture(ctx), &profile) {
@@ -923,6 +970,34 @@ impl App {
 const SUGGEST_URL: &str = "https://jhawk4.github.io/pikmin2-layout-ledger/suggest.html";
 const VIDEO_EXT: [&str; 8] = ["mp4", "mkv", "mov", "webm", "avi", "flv", "ts", "m4v"];
 
+/// Level-select cursor moves, spelled out: "DDR" is "move D D R".
+fn moves(scroll: &str) -> String {
+    if scroll.is_empty() {
+        "already on it".to_string()
+    } else {
+        format!("move {}", scroll.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" "))
+    }
+}
+
+fn have_ffmpeg() -> bool {
+    static HAVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAVE.get_or_init(|| {
+        let mut c = std::process::Command::new(std::env::var("P2LIVE_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        c.arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    })
+}
+
+/// A setting on two lines: its name, then the control (the pane is narrow).
+fn labelled(ui: &mut egui::Ui, text: &str, w: impl egui::Widget) -> egui::Response {
+    ui.label(text);
+    ui.add(w)
+}
+
 fn clock(s: f64) -> String {
     let s = s.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
@@ -956,14 +1031,20 @@ impl App {
             ui.label(RichText::new(format!("{} / {}", clock(self.seek_drag.unwrap_or(pos)), clock(len))).monospace());
             let mut speed = status.video_speed;
             let name = |s: u32| match s {
-                0 => "as fast as possible".to_string(),
+                0 => "max".to_string(),
                 s => format!("{}×", s / 100),
             };
-            egui::ComboBox::from_id_salt("vspeed").selected_text(name(speed)).width(130.0).show_ui(ui, |ui| {
-                for s in [100, 200, 400, 800, 0] {
-                    ui.selectable_value(&mut speed, s, name(s));
-                }
-            });
+            ui.label("Speed");
+            egui::ComboBox::from_id_salt("vspeed")
+                .selected_text(name(speed))
+                .width(60.0)
+                .show_ui(ui, |ui| {
+                    for s in [100, 200, 400, 800, 0] {
+                        ui.selectable_value(&mut speed, s, name(s));
+                    }
+                })
+                .response
+                .on_hover_text("Faster than 1×: the video waits while each screen is read, so no seed is skipped. \"max\" reads a whole run as fast as the PC can.");
             if speed != status.video_speed {
                 self.engine.send(Cmd::VideoSpeed(speed));
             }
@@ -977,15 +1058,26 @@ impl App {
             if let Some(s) = seek {
                 self.engine.send(Cmd::VideoSeek(s));
             }
-        })
-        .response
-        .on_hover_text("Off 1×, every screen is read before the video moves on, so no seed is skipped; \"as fast as possible\" goes through a whole run.");
+        });
+    }
+
+    /// How the layouts are drawn.
+    fn view_options_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(i) = self.settings.active else { return };
+        let mut view = self.settings.profiles[i].view.clone();
+        ui.checkbox(&mut view.quick_glance, "Highlight key objects").on_hover_text("Coloured discs behind the pod, treasures, exits and hazards (CaveGen's QuickGlance)");
+        ui.checkbox(&mut view.pretty, "Show real floor textures").on_hover_text("Draw the rooms as pictures of the in-game floor (CaveGen's Pretty) instead of plain shapes");
+        if view != self.settings.profiles[i].view {
+            self.settings.profiles[i].view = view.clone();
+            self.save();
+            self.engine.send(Cmd::View(view));
+        }
     }
 
     fn story_anchor_ui(&mut self, ui: &mut egui::Ui, rng: Gen) {
         let anchor = *self.engine.shared.anchor.lock().unwrap();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Anchor").strong());
+            ui.label(RichText::new("Confirmed seed").strong());
             match anchor {
                 Some(a) => {
                     ui.label(RichText::new(rng.hex(a)).monospace().color(GOOD));
@@ -999,11 +1091,11 @@ impl App {
             }
         })
         .response
-        .on_hover_text("A layout seed you know is right. Seeds are searched just after it first, and it moves along with each sure seed.");
+        .on_hover_text("A layout seed you know is correct. The next seeds are looked for just after it first, and it moves along with each sure seed.");
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.anchor_text).hint_text("layout seed (hex)").desired_width(140.0).font(egui::TextStyle::Monospace));
             let parsed = rng.parse(&self.anchor_text);
-            if ui.add_enabled(parsed.is_some(), egui::Button::new("Set")).clicked() {
+            if ui.add_enabled(parsed.is_some(), egui::Button::new("Set")).on_hover_text("Confirm the seed typed in the box").on_disabled_hover_text("Type a seed (hex digits) in the box first").clicked() {
                 self.engine.send(Cmd::Anchor(parsed));
                 self.anchor_text.clear();
             }
@@ -1021,7 +1113,7 @@ impl App {
           egui::ScrollArea::vertical().id_salt("chpane").show(ui, |ui| {
             ui.add_space(4.0);
             if !ch.rolls.is_empty() {
-                egui::CollapsingHeader::new(format!("Rolls read ({})", ch.rolls.len())).default_open(false).show(ui, |ui| {
+                egui::CollapsingHeader::new(format!("Results screens read ({})", ch.rolls.len())).default_open(false).show(ui, |ui| {
                     if ui.small_button("📋 Copy").clicked() {
                         let text: String = ch.rolls.iter().map(|(f, e, d)| format!("{f}\t{}\t{d}\n", e.map(|e| ch.rng.hex(e)).unwrap_or_else(|| "-".into()))).collect();
                         ctx.copy_text(text);
@@ -1035,7 +1127,7 @@ impl App {
             }
             ui.label(RichText::new(format!("Levels ({} played)", ch.run.played.len())).strong());
             ui.label(
-                RichText::new(if realtime { "Click a level to mark it played or not." } else { "Click: play (P) › ignore (I) › either (·). Played levels are X." })
+                RichText::new(if realtime { "Click a level you have played (X). Shift-click: the menu cursor is there." } else { "Click: prefer (P), skip (I), no preference. Right-click: played (X). Shift-click: the menu cursor is there." })
                     .weak()
                     .size(12.0),
             );
@@ -1057,12 +1149,15 @@ impl App {
                         };
                         let b = egui::Button::new(RichText::new(format!("{l:>2} {mark}")).monospace().color(color)).min_size(Vec2::new(50.0, 22.0));
                         let r = ui.add(b).on_hover_text(format!("CH{l} {}", crate::chengine::level_name(l)));
-                        if r.clicked() {
+                        if r.clicked() && ui.input(|i| i.modifiers.shift) {
+                            run.last = Some(l);
+                        } else if r.clicked() {
                             if realtime || played {
                                 if played {
                                     run.played.retain(|x| *x != l);
                                 } else {
                                     run.played.push(l);
+                                    run.last = Some(l);
                                 }
                             } else if manip.levels_to_play.contains(&l) {
                                 manip.levels_to_play.retain(|x| *x != l);
@@ -1075,62 +1170,78 @@ impl App {
                         }
                         if r.secondary_clicked() && !played {
                             run.played.push(l);
+                            run.last = Some(l);
                         }
                     }
                     ui.end_row();
                 }
             });
-            if run.played != ch.run.played {
-                shared.ch.lock().unwrap().run.played = run.played.clone();
+            if run.played != ch.run.played || run.last != ch.run.last {
+                let mut s = shared.ch.lock().unwrap();
+                s.run.played = run.played.clone();
+                s.run.last = run.last;
+                drop(s);
+                self.replan_at = Some(Instant::now() + Duration::from_millis(300));
             }
             ui.separator();
-            egui::CollapsingHeader::new("Manip settings").default_open(false).show(ui, |ui| {
+            egui::CollapsingHeader::new("Seed-picking settings").default_open(false).show(ui, |ui| {
                 ui.label(RichText::new("Hover a setting for what it does.").weak().size(12.0));
                 let mut rows = manip.options_shown as u32;
-                if ui.add(egui::Slider::new(&mut rows, 1..=30).text("options listed")).on_hover_text("Rows in the options table, best first.\n1 shows just the best level and seed; more rows show the alternatives to pick from.").changed() {
+                if labelled(ui, "options listed", egui::Slider::new(&mut rows, 1..=30)).on_hover_text("Rows in the options table, best first.\n1 shows just the best level and seed; more rows show the alternatives to pick from.").changed() {
                     manip.options_shown = rows as usize;
                 }
                 let mut pics = manip.layouts_shown as u32;
-                if ui.add(egui::Slider::new(&mut pics, 1..=4).text("layouts drawn")).on_hover_text("Layout pictures side by side: the picked option's first, then the next best.").changed() {
+                if labelled(ui, "layouts drawn", egui::Slider::new(&mut pics, 1..=4)).on_hover_text("Layout pictures side by side: the picked option's first, then the next best.").changed() {
                     manip.layouts_shown = pics as usize;
                 }
                 if !realtime {
-                    ui.add(egui::Slider::new(&mut manip.rank_threshold, 0.1..=20.0).text("best % of layouts"))
+                    labelled(ui, "best % of layouts", egui::Slider::new(&mut manip.rank_threshold, 0.1..=20.0))
                         .on_hover_text("Score attack: only layouts ranked in the best this-many percent of the level's random layouts are offered.\nLower = pickier, and longer waits for a seed.");
-                    ui.add(egui::Slider::new(&mut manip.max_wait_s, 10.0..=600.0).text("seconds ahead"))
+                    labelled(ui, "seconds ahead", egui::Slider::new(&mut manip.max_wait_s, 10.0..=600.0))
                         .on_hover_text("Score attack: how long you are willing to wait on the level select.\nThe menu moves to a new seed about every 5 seconds, so 180 looks at about 36 seeds.");
                 } else {
-                    ui.add(egui::Slider::new(&mut manip.first_level_wait_s, 10.0..=600.0).text("first level: seconds ahead"))
+                    labelled(ui, "first level: seconds ahead", egui::Slider::new(&mut manip.first_level_wait_s, 10.0..=600.0))
                         .on_hover_text("Before the run's first level the clock is not running, so waiting is cheap: this many seconds of seeds are looked at.\nAfter that, only the next 5 seeds (about 25 s).");
-                    ui.add(egui::Slider::new(&mut manip.give_up_per_second_wait, 0.0..=1.0).text("first level: cost of waiting"))
+                    labelled(ui, "first level: cost of waiting", egui::Slider::new(&mut manip.give_up_per_second_wait, 0.0..=1.0))
                         .on_hover_text("Seconds of layout time given up per second waited before the first level.\n0.03: waiting 100 s must find a layout 3 s faster. 1 treats the wait as run time.");
-                    ui.add(egui::Slider::new(&mut manip.give_up_per_second_vol, 0.0..=2.0).text("play swingy levels early"))
+                    labelled(ui, "play swingy levels early", egui::Slider::new(&mut manip.give_up_per_second_vol, 0.0..=2.0))
                         .on_hover_text("Levels whose later floors vary a lot are worth playing early, while a reset is cheap.\nThis many seconds are given up per second of that variation (it fades to 0 by the run's end). 0 turns it off.");
                 }
-                ui.add(egui::Slider::new(&mut manip.seconds_of_delay, 0.0..=5.0).text("seconds of delay"))
+                labelled(ui, "seconds of delay", egui::Slider::new(&mut manip.seconds_of_delay, 0.0..=5.0))
                     .on_hover_text("The countdown starts from the \"Don't Save\" press, taken as this long before the last black frame of the fade after the results.\nIf you keep getting the seed BEFORE the target, lower it; AFTER the target, raise it.");
-                ui.add(egui::Slider::new(&mut manip.frames_to_scroll_level, 5..=60).text("frames per menu move"))
+                labelled(ui, "frames per menu move", egui::Slider::new(&mut manip.frames_to_scroll_level, 5..=60))
                     .on_hover_text("How long one cursor move on the level select takes you, in frames (30 a second).\nOptions whose window would pass before you could scroll there are left out.");
-                ui.add(egui::Slider::new(&mut manip.frames_to_select_level, 0..=180).text("frames to react"))
+                labelled(ui, "frames to react", egui::Slider::new(&mut manip.frames_to_select_level, 0..=180))
                     .on_hover_text("The least time from the level select appearing to an A press, in frames. Windows that end sooner are left out.");
-                ui.add(egui::Slider::new(&mut manip.frames_needed_for_window, 1..=60).text("smallest window (frames)"))
+                labelled(ui, "smallest window (frames)", egui::Slider::new(&mut manip.frames_needed_for_window, 1..=60))
                     .on_hover_text("Options whose A-press window is this short or shorter are left out as too hard to hit (10 frames = a third of a second).");
                 ui.checkbox(&mut manip.detect_title_loops, "Detect title-screen loops (+4505)")
                     .on_hover_text("Left alone, the level select runs the title demo and comes back 4505 RNG draws later.\nWith no level entered, an even number of fades counts as such a loop and the plan is made again.\nTurn it off if plans change when they should not (a missed floor card can look like a loop).");
                 ui.label("Special targets:").on_hover_text("Seeds you want whenever they come near, as CaveGen's lines: @CH18,151AC72B,195B5B5E\nThe nearest one ahead shows above the options, with the title loops it is away.");
                 ui.add(egui::TextEdit::multiline(&mut manip.special_targets).hint_text("@CH18,151AC72B,195B5B5E").desired_rows(2).font(egui::TextStyle::Monospace));
                 let mut far = manip.max_dist_to_consider as f64;
-                if ui.add(egui::Slider::new(&mut far, 1e3..=1e9).logarithmic(true).text("draws ahead at most")).on_hover_text("Special targets further ahead than this many RNG draws are not shown (a title loop is 4505 draws).").changed() {
+                if labelled(ui, "draws ahead at most", egui::Slider::new(&mut far, 1e3..=1e9).logarithmic(true)).on_hover_text("Special targets further ahead than this many RNG draws are not shown (a title loop is 4505 draws).").changed() {
                     manip.max_dist_to_consider = far as u64;
                 }
                 if realtime {
                 ui.label("Splits, CH1..CH30 (m.ss):").on_hover_text("Your target time for each level, 30 numbers: 1.20 is 1 minute 20 seconds.\n\"vs splits\" compares the run's time with the summed splits of the levels played.");
-                let mut text = manip.splits.iter().map(|v| format!("{v:.2}")).collect::<Vec<_>>().join(",");
-                if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).font(egui::TextStyle::Monospace)).changed() {
+                let mut text = self.splits_text.clone().unwrap_or_else(|| manip.splits.iter().map(|v| format!("{v:.2}")).collect::<Vec<_>>().join(","));
+                let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).font(egui::TextStyle::Monospace)).on_hover_text("30 times, CH1 to CH30, with commas between: 1.20 is 1 minute 20 seconds.");
+                if r.changed() {
                     let v: Vec<f64> = text.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if v.len() == 30 {
                         manip.splits = v;
                     }
+                    self.splits_text = Some(text.clone());
+                }
+                if let Some(t) = &self.splits_text {
+                    let n = t.split(',').filter(|x| x.trim().parse::<f64>().is_ok()).count();
+                    if n != 30 {
+                        ui.colored_label(WARN, format!("{n} of 30 times: not applied yet"));
+                    }
+                }
+                if r.lost_focus() {
+                    self.splits_text = None;
                 }
                 }
             });
@@ -1138,7 +1249,25 @@ impl App {
                 self.settings.profiles[pi].manip = manip.clone();
                 shared.ch.lock().unwrap().settings = manip;
                 self.save();
+                self.replan_at = Some(Instant::now() + Duration::from_millis(400));
             }
+            // settings or played levels changed: pick again from the same results screen
+            if let Some(at) = self.replan_at {
+                if Instant::now() >= at {
+                    self.replan_at = None;
+                    if let Some(p) = &ch.plan {
+                        let repaint: Arc<dyn Fn() + Send + Sync> = {
+                            let ctx = ui.ctx().clone();
+                            Arc::new(move || ctx.request_repaint())
+                        };
+                        crate::chengine::spawn_plan(&shared.ch, p.end_state, p.title_loops, &repaint);
+                    }
+                } else {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+            }
+            ui.separator();
+            self.view_options_ui(ui);
             ui.separator();
             if let (Some((tex, size)), Some(p)) = (self.preview_texture(ctx), self.settings.profile()) {
                 let c = p.crop;
@@ -1163,8 +1292,8 @@ impl App {
                 }
                 if let Some(r) = &ch.roll {
                     match r.end_state {
-                        Some(e) => ui.label(RichText::new(format!("roll ended on {}", ch.rng.hex(e))).monospace()),
-                        None => ui.colored_label(WARN, "roll not read"),
+                        Some(e) => ui.label(RichText::new(format!("Seed after results: {}", ch.rng.hex(e))).monospace()),
+                        None => ui.colored_label(WARN, "Could not read this results screen"),
                     };
                     if r.found_by_anchor {
                         ui.label(RichText::new(format!("found near the anchor (+{})", r.from_anchor.unwrap_or(0))).weak());
@@ -1235,10 +1364,10 @@ impl App {
                 ui.colored_label(ACCENT, t);
             }
             if plan.options.is_empty() {
-                ui.colored_label(WARN, "No level and seed passes the settings (rank, levels, timing).");
+                ui.colored_label(WARN, "Nothing good enough in reach. Wait for the next results screen, or loosen the seed-picking settings (best % of layouts, seconds ahead).");
                 return;
             }
-            let sel = ch.selected.min(plan.options.len() - 1);
+            let mut sel = ch.selected.min(plan.options.len() - 1);
             let fps = status.fps.max(1.0);
             // game frames since frame 0 ("Don't Save"); None until the fade to the level select
             let elapsed = ch.frame0.map(|f0| (status.idx.saturating_sub(f0)) as f64 / fps * 30.0);
@@ -1252,14 +1381,21 @@ impl App {
                     }
                 }
             };
+            // the picked option's window passed: go on to the best one still in reach
+            if countdown(&plan.options[sel]).1.is_some_and(|w| w <= 0.0) {
+                if let Some(i) = (0..plan.options.len()).find(|&i| countdown(&plan.options[i]).1.is_some_and(|w| w > 0.5)) {
+                    sel = i;
+                    shared.ch.lock().unwrap().selected = i;
+                }
+            }
             {
                 let o = &plan.options[sel];
                 let (t, w) = countdown(o);
                 let big = match (t, w) {
-                    (None, _) => format!("CH{} {}: scroll {}  ·  waiting for the level select", o.level, crate::chengine::level_name(o.level), if o.scroll.is_empty() { "none" } else { &o.scroll }),
-                    (Some(t), _) if t > 0.0 => format!("CH{} {}: scroll {}, press A in {t:.1} s", o.level, crate::chengine::level_name(o.level), if o.scroll.is_empty() { "none" } else { &o.scroll }),
+                    (None, _) => format!("CH{} {}: {}  ·  the countdown starts at the level select", o.level, crate::chengine::level_name(o.level), moves(&o.scroll)),
+                    (Some(t), _) if t > 0.0 => format!("CH{} {}: {}, press A in {t:.1} s", o.level, crate::chengine::level_name(o.level), moves(&o.scroll)),
                     (Some(_), Some(w)) if w > 0.0 => format!("CH{}: PRESS A NOW  ({w:.1} s left)", o.level),
-                    _ => format!("CH{}: window passed", o.level),
+                    _ => format!("CH{}: missed (nothing later in reach)", o.level),
                 };
                 let col = match (t, w) {
                     (Some(t), Some(w)) if t <= 0.0 && w > 0.0 => GOOD,
@@ -1397,18 +1533,19 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             match ch.last_end.or(ch.anchor) {
                 Some(a) => {
-                    ui.label(RichText::new(format!("anchor {}{}", ch.rng.hex(a), if ch.anchor.is_some() { " (yours)" } else { " (last roll)" })).monospace().weak())
+                    ui.label(RichText::new(if ch.anchor.is_some() { format!("confirmed seed {}", ch.rng.hex(a)) } else { format!("last seed read {}", ch.rng.hex(a)) }).monospace().weak())
                         .on_hover_text("The next roll is searched near this state, so a roll with few readable digits still gives its seed.");
                 }
                 None => {
-                    ui.label(RichText::new("no anchor").weak());
+                    ui.label(RichText::new("no seed yet").weak());
                 }
             }
             ui.add(egui::TextEdit::singleline(&mut self.anchor_text).hint_text("seed (hex)").desired_width(150.0).font(egui::TextStyle::Monospace));
             let parsed = ch.rng.parse(&self.anchor_text);
             if ui
-                .add_enabled(parsed.is_some(), egui::Button::new("Anchor"))
-                .on_hover_text("A state you know is right (e.g. a roll end you read yourself): the next rolls are searched near it.")
+                .add_enabled(parsed.is_some(), egui::Button::new("Confirm seed"))
+                .on_hover_text("A seed you know is correct: the next results screens are looked for near it.")
+                .on_disabled_hover_text("Type a seed (hex digits) in the box first")
                 .clicked()
             {
                 let mut s = shared.ch.lock().unwrap();
@@ -1418,8 +1555,9 @@ impl App {
                 self.anchor_text.clear();
             }
             if ui
-                .add_enabled(parsed.is_some(), egui::Button::new("Plan from it"))
-                .on_hover_text("Plan as if a roll had ended on this state (CaveGen's last known seed), and anchor on it.")
+                .add_enabled(parsed.is_some(), egui::Button::new("Use as current seed"))
+                .on_hover_text("Pick levels as if the last results screen had ended on this seed. For when a results screen could not be read.")
+                .on_disabled_hover_text("Type a seed (hex digits) in the box first")
                 .clicked()
             {
                 if let Some(e) = parsed {
@@ -1435,15 +1573,16 @@ impl App {
                     self.anchor_text.clear();
                 }
             }
-            if (ch.anchor.is_some() || ch.last_end.is_some()) && ui.small_button("forget anchor").clicked() {
+            if (ch.anchor.is_some() || ch.last_end.is_some()) && ui.small_button("Clear").clicked() {
                 let mut s = shared.ch.lock().unwrap();
                 s.anchor = None;
                 s.last_end = None;
             }
             ui.separator();
             if ui
-                .add_enabled(ch.plan.is_some(), egui::Button::new("Title loop +1"))
-                .on_hover_text("The game went through the title demo (4505 draws): plan again from the level select's state now, timed from the next fade.")
+                .add_enabled(ch.plan.is_some(), egui::Button::new("Title screen played (+1)"))
+                .on_hover_text("The game ran its title demo and came back (4505 random numbers later): pick again from there. The countdown restarts at the next fade.")
+                .on_disabled_hover_text("Needs a results screen read first")
                 .clicked()
             {
                 let mut s = shared.ch.lock().unwrap();
@@ -1459,14 +1598,12 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let mut parts = vec![format!("menu cursor on CH{}", ch.run.last.unwrap_or(8)), format!("fades {}", ch.fades), format!("level enters {}", ch.level_enters)];
+            let last = ch.run.last.unwrap_or(8);
+            ui.label(RichText::new(format!("Menu cursor on CH{last} {}", crate::chengine::level_name(last))).weak().size(12.0))
+                .on_hover_text("Where the level select's cursor is: the moves shown start from here. Shift-click a level in the grid to change it.");
             if ch.title_loops > 0 {
-                parts.push(format!("title loops {}", ch.title_loops));
+                ui.label(RichText::new(format!("title screens played: {}", ch.title_loops)).weak().size(12.0));
             }
-            if let Some((m, n)) = ch.menu_state(status.idx) {
-                parts.push(format!("menu {} (+{n})", ch.rng.hex(m)));
-            }
-            ui.label(RichText::new(parts.join(" · ")).weak().size(12.0));
             if let Some((elapsed, delta)) = ch.delta(status.idx).filter(|_| ch.mode.realtime()) {
                 let (m, sec) = ((elapsed / 60.0) as u64, elapsed % 60.0);
                 ui.label(RichText::new(format!("run {m}:{sec:04.1}")).monospace());
