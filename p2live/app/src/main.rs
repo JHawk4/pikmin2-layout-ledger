@@ -14,6 +14,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(not(windows))]
+mod camera;
 mod capture;
 mod chengine;
 #[cfg(windows)]

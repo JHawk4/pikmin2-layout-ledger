@@ -1,4 +1,4 @@
-# p2live-app
+# Layout Lens
 
 Live Pikmin 2 layouts for a runner's stream: the `p2live` seed detector on the OBS Virtual Camera,
 with a setup wizard, saved profiles, the layout drawn by CaveGen3, and an OBS Browser Source.
@@ -6,20 +6,27 @@ Milestone 3 of `docs/realtime-obs.md`.
 
 ```bash
 cargo build --release --manifest-path p2live/app/Cargo.toml
-p2live/app/target/release/p2live-app.exe            # the window
+p2live/app/target/release/layout-lens.exe            # the window
 ```
 
-**As a standalone app:** `powershell -File p2live\app\package.ps1 -Out C:\some\folder` makes a
-folder with `p2live-app.exe` and CaveGen3's game data. Double-click the exe; no command line is
-needed. Settings are saved in that folder, so it can be copied to another PC. Video files need
-ffmpeg on PATH, and links need yt-dlp (`winget install yt-dlp.yt-dlp`).
+**As a standalone app:** `layout-lens.exe` is one file. CaveGen3's data for the game is built
+into it and unpacked into the temp folder on first run, so it can be copied anywhere and
+double-clicked. Settings are saved next to it (`layout-lens-settings.json`), or in the user's
+settings folder when that place is not writable. Video files need ffmpeg on PATH, and links
+need yt-dlp.
+
+**Downloads** for Windows, macOS and Linux are on the repo's Releases page, built by
+`.github/workflows/layout-lens.yml` on each `layout-lens-v*` tag.
+
+**Interface language:** English or Japanese, picked at the top of setup's first step and kept
+per profile. It is separate from the game's language.
 
 ## Using it
 
 1. **In OBS**, click Start Virtual Camera.
    - With Settings › Output type: Source › the game capture, it sends just the game.
    - Otherwise it sends the whole scene, and step 2 finds the game in it.
-2. **Run `p2live-app.exe`.** The first time, a four-step setup opens:
+2. **Run `layout-lens.exe`.** The first time, a four-step setup opens:
    1. **Input.** The OBS Virtual Camera is listed first. A capture card works too, when OBS is
       not using it. Or a recorded run: Browse for a video file, drop it on the window, or paste
       a YouTube link (see **Recorded runs**).
@@ -45,6 +52,8 @@ folder is not writable). Later starts go straight to the main view.
   Anchor. The next sublevels are searched just after it first, which is faster and needs fewer
   letters, and it moves along with each sure seed. A seed found that way says "near the anchor".
 
+- **✔ This layout is correct** confirms a seed; the next sublevels are looked for just after
+  it first.
 - **◀ ▶ next to a seed** show the layout one RNG state earlier or later, for when the game took
   an extra draw. The count shows beside the seed; "reset" goes back. Marking the seed right
   (the anchor) uses the one shown.
@@ -84,6 +93,11 @@ These modes are CaveGen's real-time manip (`Manip.java`, `Seed.java`), ported:
    - The panel is registered by template, so GC 4:3, Wii and Wii U 16:9 and any crop work.
    - Decoding starts as soon as the digits stop changing, and takes about 1.2 s once the panel's
      position is known. The position is found at the start of the first screen.
+   - **Capture size:** results screens are scaled down to 360 lines before they are read. The
+     panel matcher was made on 360-line video and does not match a 720p or 1080p picture
+     as it is. A 720p copy of the cmal04 clip reads the same at 30 and 60 fps.
+   - **Seed −1 / +1** next to "Seed after results" plans again from one random number earlier
+     or later, for when the layouts you get do not match the plan.
    - **Without holding A:** the game only slows the screen down (`challengeResult2D.cpp`: A sets
      the speed-up rate). The digits still roll every frame, so the reader has more frames, not
      fewer. If a read comes before the roll starts and fails, it is tried again when the
@@ -184,7 +198,7 @@ The tables for the three kinds of run:
 Only these built-in tables are used; CaveGen's 4 GiB files are no longer read.
 
 ```bash
-p2live-app.exe --build-times p2live/app/data --samples 200000   # the shipped tables
+layout-lens.exe --build-times p2live/app/data --samples 200000   # the shipped tables
 ```
 
 **What it does not do:**
@@ -201,8 +215,8 @@ p2live-app.exe --build-times p2live/app/data --samples 200000   # the shipped ta
 
 ```bash
 p2live challenge video.mp4 --out rolls.json                     # every results screen's roll
-p2live-app.exe --headless clip.mp4 --find 7 --run 25 --category key   # the plan, without the window
-p2live-app.exe --headless run.mp4 --find 15 --speed 0 --until-end --category key   # a whole run, flat out
+layout-lens.exe --headless clip.mp4 --find 7 --run 25 --category key   # the plan, without the window
+layout-lens.exe --headless run.mp4 --find 15 --speed 0 --until-end --category key   # a whole run, flat out
 # also: --start S, --crop x0,y0,x1,y1, --speed 200, and a YouTube link in place of the file
 ```
 
@@ -223,9 +237,11 @@ Pick **Switch** as the console in setup. Pikmin 2 HD's `rand()` is musl's 64-bit
 
 - **Story:** letter searches, chaining and anchors use the 64-bit generator. Layouts are drawn
   and judged by CaveGen3's Switch mode.
+  - tcbtrio's Switch Pay Off Debt run, 53 minutes through the live detector: 30 of 32 sublevels
+    come out trusted (high confidence or chained) and all 30 are right, a median 0.8 s after
+    the name settles. Names of 12 letters (Hole of Beasts) usually need the chain.
   - Checked on saved letter fits: tcbtrio's EC-1 → EC-2 gives the expected seed and its
     16,424-draw gap.
-  - Not yet run on Switch video through the live detector.
 - **Challenge Mode:** each score digit is `9 * (s >> 49) / 32768 + 1`, and a roll is solved from
   24 digits on a 64-bit lattice.
   - On cmal01 (tcbtrio, Switch): all 30 rolls decode, and consecutive screens are 18,207–117,485
@@ -239,12 +255,37 @@ Pick **Switch** as the console in setup. Pikmin 2 HD's `rand()` is musl's 64-bit
   assumption. No Switch run has been timed against the plan yet.
 
 ```bash
-p2live-app.exe --headless clip.mp4 --find 7 --run 85 --category key --console switch
+layout-lens.exe --headless clip.mp4 --find 7 --run 85 --category key --console switch
 ```
 
 **Checked on cmal01 (headless, two results screens):** both rolls decode, the fade to the level
 select gives frame 0, the floor card ("Snack Pit / Sublevel 1") gives the level enter, the blue
 level select is skipped, and the plan lists 64-bit seeds.
+
+## macOS and Linux
+
+GitHub builds Layout Lens for both (`.github/workflows/layout-lens.yml`): an Apple silicon and an
+Intel `Layout Lens.app`, and a Linux x86-64 binary. **Nobody has run these builds yet.** They
+compile and their unit tests pass on GitHub's machines; the window and the camera input have
+not been tried on either system.
+
+Two inputs are offered there:
+
+- **Recorded runs** (video files and YouTube links): the same code as on Windows. Needs ffmpeg
+  on PATH, and yt-dlp for links.
+- **The OBS Virtual Camera,** read as an ordinary camera through the `nokhwa` library
+  (`camera.rs`; Windows keeps DirectShow).
+  - **macOS:** OBS 30 or later on macOS 13 or later. The first time, macOS asks whether Layout
+    Lens may use the camera.
+  - **Linux:** OBS's Virtual Camera needs the `v4l2loopback` kernel module
+    (`sudo apt install v4l2loopback-dkms` on Debian and Ubuntu).
+
+**Opening the Mac app:** it is not signed by an Apple developer account, so macOS refuses a
+plain double-click. Right-click the app, choose Open, then Open again. If macOS says the app is
+damaged, run `xattr -dr com.apple.quarantine "Layout Lens.app"` in Terminal.
+
+**Linux:** the window needs OpenGL and X11 or Wayland. The file picker uses the desktop portal;
+without one, paste the path or drop the file on the window.
 
 ## Parts
 
@@ -280,12 +321,12 @@ dev laptop.
 ```bash
 # the engine and the Browser Source on a video (or a camera name): find the game picture for
 # --find seconds, then detect for --run seconds
-p2live-app.exe --headless clip.mp4 --find 30 --run 150 --category pod
-p2live-app.exe --feed video.mp4 30 600     # the game picture found from 30 s starting at 10:00
-p2live-app.exe --cameras                   # what DirectShow lists
-p2live-app.exe --probe-card clip.mp4 500 760   # Challenge Mode screen tests per frame (blue, black, floor card)
-p2live-app.exe --grab "OBS Virtual Camera" 3 frame.png
-p2live-app.exe --layout SCx-3 0x5FF0883E scx3.png
+layout-lens.exe --headless clip.mp4 --find 30 --run 150 --category pod
+layout-lens.exe --feed video.mp4 30 600     # the game picture found from 30 s starting at 10:00
+layout-lens.exe --cameras                   # what DirectShow lists
+layout-lens.exe --probe-card clip.mp4 500 760   # Challenge Mode screen tests per frame (blue, black, floor card)
+layout-lens.exe --grab "OBS Virtual Camera" 3 frame.png
+layout-lens.exe --layout SCx-3 0x5FF0883E scx3.png
 ```
 
 ### Results (2026-11-24)
