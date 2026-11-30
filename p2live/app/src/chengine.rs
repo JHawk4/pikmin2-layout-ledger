@@ -107,6 +107,8 @@ pub struct ChState {
     pub sync: bool,
     /// every results screen of the run: (its first frame, the roll's end, the totals shown)
     pub rolls: Vec<(usize, Option<u64>, String)>,
+    /// RNG states the user stepped the plan away from the roll that was read
+    pub offset: i64,
 }
 
 impl ChState {
@@ -136,6 +138,7 @@ impl ChState {
             want_fade: false,
             sync: false,
             rolls: Vec::new(),
+            offset: 0,
         }
     }
 
@@ -243,6 +246,8 @@ pub struct ChPipe {
 
 /// Blue frames before a run counts as a results screen.
 const REAL_SCREEN: usize = 15;
+/// Lines the results screens are read at.
+const READ_LINES: usize = 360;
 /// The results panel's match for a blue run to count as a results screen.
 const GATE_MIN: f64 = 0.5;
 /// Game frames of title card before it counts as a level enter (CaveGen: 10).
@@ -340,7 +345,15 @@ impl ChPipe {
         let blue = if active || idx % 3 == 0 { blue_fraction(&small_rgb(f, crop, 160, 90), 160, 90) } else { 0.0 };
         let was_active = active;
         let rejected = self.rejected;
-        let finished = self.screens.push(idx, blue, || if rejected { Gray::new(1, 1, vec![0]) } else { f.gray(crop) });
+        // the reader matches the results panel at up to about 440 lines (it was made on 360-line
+        // video): a 720 or 1080 line capture is scaled down first
+        let finished = self.screens.push(idx, blue, || {
+            if rejected {
+                return Gray::new(1, 1, vec![0]);
+            }
+            let g = f.gray(crop);
+            if g.h > READ_LINES { p2live::live::downscale(&g, READ_LINES) } else { g }
+        });
         let switch = {
             let mut s = st.lock().unwrap();
             s.fps = fps;
@@ -633,7 +646,7 @@ impl ChPipe {
                 }
                 let Some(r) = res else {
                     s.busy = None;
-                    s.error = Some("the results screen did not match the reference panel".into());
+                    s.error = Some("could not find the score panel on this results screen: check the game picture in Setup (it must be the game alone, no borders)".into());
                     drop(s);
                     repaint();
                     return;
@@ -649,6 +662,7 @@ impl ChPipe {
                     s.anchor = Some(e);
                 }
                 s.roll = Some(r);
+                s.offset = 0;
                 s.error = None;
                 let Some(end) = end else {
                     s.busy = None;

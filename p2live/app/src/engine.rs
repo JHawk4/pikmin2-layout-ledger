@@ -232,7 +232,34 @@ pub fn cavegen_data() -> std::path::PathBuf {
             return d;
         }
     }
-    cavegen3_cli::default_data_dir()
+    match unpack_data() {
+        Ok(d) => d,
+        Err(_) => cavegen3_cli::default_data_dir(),
+    }
+}
+
+/// CaveGen3's data for the vanilla game, built into the exe (build.rs) and unpacked once into
+/// the temp folder.
+fn unpack_data() -> Result<std::path::PathBuf, String> {
+    static ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cavegen3-data.zip"));
+    let dir = std::env::temp_dir().join("layout-lens").join(format!("cavegen3-data-{}", ZIP.len()));
+    let done = dir.join(".unpacked");
+    if done.is_file() {
+        return Ok(dir);
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(ZIP)).map_err(|e| e.to_string())?;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = f.enclosed_name() else { continue };
+        let out = dir.join(rel);
+        if let Some(p) = out.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let mut w = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        std::io::copy(&mut f, &mut w).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&done, b"ok").map_err(|e| e.to_string())?;
+    Ok(dir)
 }
 
 /// CaveGen3 on its own thread: draws the layouts and judges them.

@@ -571,7 +571,7 @@ impl App {
             ui.add_space(8.0);
             let ch = self.engine.shared.ch.lock().unwrap().clone();
             if ch.on_results {
-                ui.colored_label(ACCENT, RichText::new("● results screen, reading the roll…").size(16.0));
+                ui.colored_label(ACCENT, RichText::new("• results screen, reading the roll…").size(16.0));
             } else if let Some(b) = &ch.busy {
                 ui.colored_label(ACCENT, RichText::new(b).size(16.0));
             } else if let Some(r) = &ch.roll {
@@ -601,7 +601,7 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let (txt, col) = if status.on_entry_screen {
-                ("● cave name on screen, reading…", ACCENT)
+                ("• cave name on screen, reading…", ACCENT)
             } else if status.screens > 0 {
                 ("✔ saw a cave name screen", GOOD)
             } else {
@@ -783,9 +783,9 @@ impl App {
                 if let Some(e) = &status.error {
                     ui.colored_label(WARN, format!("{input}: {e}"));
                 } else if status.received_fps > 0.0 {
-                    ui.colored_label(GOOD, format!("● {input}  {}×{}  {:.0} fps", status.w, status.h, status.received_fps));
+                    ui.colored_label(GOOD, format!("• {input}  {}×{}  {:.0} fps", status.w, status.h, status.received_fps));
                 } else {
-                    ui.colored_label(WARN, format!("● {input}: no frames (is the virtual camera started?)"));
+                    ui.colored_label(WARN, format!("• {input}: no frames (is the virtual camera started?)"));
                 }
                 if let Some(p) = &profile {
                     if status.w > 0 && (status.w, status.h) != p.frame_size {
@@ -794,7 +794,7 @@ impl App {
                     ui.label(RichText::new(format!("{} · {} · {}", p.category.label(), p.console.label(), if p.language == Language::Auto { "any language".into() } else { p.language.label().to_string() })).weak());
                 }
                 if status.on_entry_screen {
-                    ui.colored_label(ACCENT, "● reading the cave name…");
+                    ui.colored_label(ACCENT, "• reading the cave name…");
                 }
                 if let Some(err) = &self.overlay.error {
                     ui.colored_label(WARN, format!("Browser Source off: {err}"));
@@ -1123,6 +1123,7 @@ impl App {
                 if ui.add(egui::Slider::new(&mut far, 1e3..=1e9).logarithmic(true).text("draws ahead at most")).on_hover_text("Special targets further ahead than this many RNG draws are not shown (a title loop is 4505 draws).").changed() {
                     manip.max_dist_to_consider = far as u64;
                 }
+                if realtime {
                 ui.label("Splits, CH1..CH30 (m.ss):").on_hover_text("Your target time for each level, 30 numbers: 1.20 is 1 minute 20 seconds.\n\"vs splits\" compares the run's time with the summed splits of the levels played.");
                 let mut text = manip.splits.iter().map(|v| format!("{v:.2}")).collect::<Vec<_>>().join(",");
                 if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).font(egui::TextStyle::Monospace)).changed() {
@@ -1130,6 +1131,7 @@ impl App {
                     if v.len() == 30 {
                         manip.splits = v;
                     }
+                }
                 }
             });
             if manip != self.settings.profiles[pi].manip {
@@ -1167,12 +1169,37 @@ impl App {
                     if r.found_by_anchor {
                         ui.label(RichText::new(format!("found near the anchor (+{})", r.from_anchor.unwrap_or(0))).weak());
                     }
+                    if let Some(p) = &ch.plan {
+                        // the game took one random number more or fewer than expected: every
+                        // seed of the plan moves with it
+                        let mut step = 0i64;
+                        if ui.small_button("◀ seed −1").on_hover_text("Layouts do not match what you got? Plan again from one random number earlier.").clicked() {
+                            step = -1;
+                        }
+                        if ch.offset != 0 {
+                            ui.label(RichText::new(format!("{:+}", ch.offset)).monospace().color(ACCENT)).on_hover_text("Random numbers away from the seed that was read");
+                        }
+                        if ui.small_button("seed +1 ▶").on_hover_text("Layouts do not match what you got? Plan again from one random number later.").clicked() {
+                            step = 1;
+                        }
+                        if ch.offset != 0 && ui.small_button("reset").on_hover_text("Back to the seed that was read").clicked() {
+                            step = -ch.offset;
+                        }
+                        if step != 0 {
+                            let repaint: Arc<dyn Fn() + Send + Sync> = {
+                                let ctx = ui.ctx().clone();
+                                Arc::new(move || ctx.request_repaint())
+                            };
+                            shared.ch.lock().unwrap().offset += step;
+                            crate::chengine::spawn_plan(&shared.ch, p.rng.next(p.end_state, step), p.title_loops, &repaint);
+                        }
+                    }
                     if r.note != "ok" {
                         ui.colored_label(WARN, &r.note);
                     }
                 }
                 if ch.on_results {
-                    ui.colored_label(ACCENT, "● results screen");
+                    ui.colored_label(ACCENT, "• results screen");
                 }
                 if let Some(b) = &ch.busy {
                     ui.colored_label(ACCENT, b);
@@ -1186,6 +1213,9 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.3);
                     ui.label(RichText::new("Finish a challenge level: the plan for the next one shows here when its results screen's score stops rolling.").size(18.0).weak());
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Mash A through the results screen as you normally do: the reader was made on runs that do.").weak());
+                    ui.label(RichText::new("If screens are not read, set OBS's output to 30 fps (it was tested at 30) and check the game picture in Setup.").weak());
                 });
                 return;
             };
@@ -1437,7 +1467,7 @@ impl App {
                 parts.push(format!("menu {} (+{n})", ch.rng.hex(m)));
             }
             ui.label(RichText::new(parts.join(" · ")).weak().size(12.0));
-            if let Some((elapsed, delta)) = ch.delta(status.idx) {
+            if let Some((elapsed, delta)) = ch.delta(status.idx).filter(|_| ch.mode.realtime()) {
                 let (m, sec) = ((elapsed / 60.0) as u64, elapsed % 60.0);
                 ui.label(RichText::new(format!("run {m}:{sec:04.1}")).monospace());
                 ui.label(RichText::new(format!("{delta:+.0} s vs splits")).monospace().color(if delta <= 0.0 { GOOD } else { WARN }))
@@ -1479,12 +1509,52 @@ fn step_category(ui: &mut egui::Ui, w: &mut Wizard) {
     });
 }
 
+/// The app's icon: the Stupendous Lens.
+fn icon() -> Option<egui::IconData> {
+    let img = decode_png(include_bytes!("../assets/icon.png"))?;
+    Some(egui::IconData { rgba: img.as_raw().to_vec(), width: img.size[0] as u32, height: img.size[1] as u32 })
+}
+
+/// A Japanese font from the system, after egui's own (which have no kana or kanji): cave names
+/// in Japanese, and the Japanese interface.
+fn add_japanese_font(ctx: &egui::Context) {
+    const FILES: [&str; 12] = [
+        "C:\\Windows\\Fonts\\YuGothM.ttc",
+        "C:\\Windows\\Fonts\\meiryo.ttc",
+        "C:\\Windows\\Fonts\\msgothic.ttc",
+        "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+        "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+    ];
+    let Some(bytes) = FILES.iter().find_map(|f| std::fs::read(f).ok()) else { return };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("japanese".into(), Arc::new(egui::FontData::from_owned(bytes)));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.entry(family).or_default().push("japanese".into());
+    }
+    ctx.set_fonts(fonts);
+}
+
 pub fn run() -> eframe::Result {
-    let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Pikmin 2 live layouts").with_inner_size([1100.0, 720.0]).with_min_inner_size([760.0, 480.0]),
-        ..Default::default()
-    };
-    eframe::run_native("p2live", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    let mut viewport = egui::ViewportBuilder::default().with_title("Layout Lens").with_inner_size([1100.0, 720.0]).with_min_inner_size([760.0, 480.0]);
+    if let Some(i) = icon() {
+        viewport = viewport.with_icon(Arc::new(i));
+    }
+    let opts = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native(
+        "Layout Lens",
+        opts,
+        Box::new(|cc| {
+            add_japanese_font(&cc.egui_ctx);
+            Ok(Box::new(App::new(cc)))
+        }),
+    )
 }
 
 #[allow(dead_code)]

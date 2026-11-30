@@ -503,6 +503,9 @@ fn read_name(sh: &Shared, job: &Job, a: usize, b: usize, full_fallback: bool) ->
             Some(h) => calibrate_hinted(&job.frames[j], &sh.cfg.caves, h),
             None => calibrate(&job.frames[j], &sh.cfg.caves),
         };
+        if std::env::var("P2LIVE_DEBUG_NAME").is_ok() {
+            (sh.log)(&format!("[{}] name read at +{}: {:?}", job.a, j - a, c.as_ref().map(|c| (c.cave.cavegen, (c.score * 1000.0).round() / 1000.0, c.runner_up.as_ref().map(|r| (r.1 * 1000.0).round() / 1000.0), c.sy, c.sx / c.sy))));
+        }
         if let Some(c) = c {
             if best.as_ref().is_none_or(|(bc, _)| c.score > bc.score) {
                 best = Some((c, j));

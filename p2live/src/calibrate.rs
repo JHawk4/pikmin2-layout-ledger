@@ -193,9 +193,10 @@ fn best_fit(region: &FftImage, cave: &Cave, sys: &[f64], sx_factors: &[f64], ext
         return best;
     }
     let base_w = compose(&cave.name, 1.0, 1.0, None).0.w as f64;
-    let sx0 = sy0.min(text_w / (base_w - 4.0).max(1.0));
+    // a 16:9 capture stretches English names as a whole (glyphs and spacing) by wide
+    let sx0 = (sy0 * wide).min(text_w / (base_w - 4.0).max(1.0));
     for &sy in sys {
-        let mut sxs: Vec<f64> = sx_factors.iter().map(|f| sx0 * f).chain(extra.iter().map(|r| sy * r)).collect();
+        let mut sxs: Vec<f64> = sx_factors.iter().map(|f| sx0 * f).chain(extra.iter().map(|r| sy * wide * r)).collect();
         sxs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         sxs.dedup();
         for sx in sxs {

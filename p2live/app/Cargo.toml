@@ -3,13 +3,14 @@ name = "p2live-app"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Live Pikmin 2 layouts: the p2live detector on a camera or the OBS Virtual Camera, with a GUI and an OBS Browser Source"
+build = "build.rs"
+description = "Layout Lens. Live Pikmin 2 layouts: the p2live detector on a camera or the OBS Virtual Camera, with a GUI and an OBS Browser Source"
 
 # its own workspace, so it never joins a parent one
 [workspace]
 
 [[bin]]
-name = "p2live-app"
+name = "layout-lens"
 path = "src/main.rs"
 
 [dependencies]
@@ -24,6 +25,16 @@ rayon = "1"
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "links"] }
 tiny_http = "0.12"
 rfd = "0.15"
+# the emoji fonts (egui's default build leaves them out, so symbols on buttons were blank)
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+# CaveGen3's data is built into the exe as a zip and unpacked on first run
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

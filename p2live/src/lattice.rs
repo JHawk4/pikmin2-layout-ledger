@@ -81,6 +81,15 @@ pub fn lll(basis: &[Vec<i128>], delta: f64) -> Vec<Vec<i128>> {
 
 /// All lattice points p (lattice spanned by `gens`) with lo <= p <= hi, or None past `max_nodes`.
 pub fn box_points(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes: usize) -> Option<Vec<Vec<i128>>> {
+    box_points_within(gens, lo, hi, max_nodes, None)
+}
+
+/// box_points, enumerating only a ball of squared radius `r2_units` times the largest scaled
+/// half-width squared around the box's centre (None: the ball that holds the whole box, n such
+/// units). In many dimensions the whole-box ball holds thousands of times more lattice points
+/// than the box; a caller that knows how far from the centre the wanted point can be (a few
+/// sigma per coordinate) saves that factor.
+pub fn box_points_within(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes: usize, r2_units: Option<f64>) -> Option<Vec<Vec<i128>>> {
     let n = lo.len();
     let half: Vec<f64> = lo.iter().zip(hi).map(|(&l, &h)| (h - l) as f64 / 2.0).collect();
     let wmax = half.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -106,7 +115,10 @@ pub fn box_points(gens: &[Vec<i128>], lo: &[i128], hi: &[i128], max_nodes: usize
     }
     let center: Vec<f64> = lo.iter().zip(hi).zip(&k).map(|((&l, &h), &kj)| (l + h) as f64 / 2.0 * kj as f64).collect();
     let tau: Vec<f64> = (0..n).map(|i| dotf(&center, &bs[i]) / nb[i]).collect();
-    let r2 = half.iter().zip(&k).map(|(h, &kj)| (h * kj as f64).powi(2)).sum::<f64>() * (1.0 + 1e-9) + 1.0;
+    let r2 = match r2_units {
+        Some(u) => half.iter().zip(&k).map(|(h, &kj)| (h * kj as f64).powi(2)).fold(0.0, f64::max) * u + 1.0,
+        None => half.iter().zip(&k).map(|(h, &kj)| (h * kj as f64).powi(2)).sum::<f64>() * (1.0 + 1e-9) + 1.0,
+    };
 
     struct St<'a> {
         n: usize,
@@ -264,9 +276,20 @@ fn search64(v: &[f64], sigma: &[f64], measured: &[usize], k_tol: f64, max_bias: 
         r[t] = m64;
         gens.push(r);
     }
-    let pts = match box_points(&gens, &lo, &hi, max_nodes) {
+    // Where the true state can be: the pivot anywhere in its span (1 unit), every other letter's
+    // difference to the pivot Gaussian with the box at k_tol sigma, so their squared distances
+    // sum to chi-square(n - 1) / k_tol^2 units. Its far tail (z = 3.5, Wilson-Hilferty) bounds
+    // the ball. A fit with a mistracked letter falls outside, as it falls outside the box.
+    let dof = others.len() as f64;
+    let chi = dof * (1.0 - 2.0 / (9.0 * dof) + 3.5 * (2.0 / (9.0 * dof)).sqrt()).powi(3);
+    let tight = (1.0 + chi / (k_tol * k_tol)) * 1.1;
+    let pts = match box_points_within(&gens, &lo, &hi, max_nodes, Some(tight)) {
         Some(p) if !p.is_empty() => p,
-        _ => return Ok(Vec::new()),
+        // the whole box (rarely affordable: its ball holds thousands of times more points)
+        _ => match box_points(&gens, &lo, &hi, max_nodes) {
+            Some(p) if !p.is_empty() => p,
+            _ => return Ok(Vec::new()),
+        },
     };
     let mut states: Vec<u64> = pts.iter().map(|p| p[0].rem_euclid(m64) as u64).collect();
     states.sort();

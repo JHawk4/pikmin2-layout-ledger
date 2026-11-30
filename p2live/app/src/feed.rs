@@ -69,6 +69,12 @@ impl FeedFinder {
         }
         let (x0, x1, y0, y1) = tighten(&std, w, x0, x1, y0, y1);
         let (x0, x1, y0, y1) = grow(&std, w, h, x0, x1, y0, y1);
+        // a game picture is a good part of the capture and wider than tall; a timer or a splits
+        // bar ticking over while the game sits on a still screen is neither
+        let (bw, bh) = ((x1 - x0) as f64, (y1 - y0) as f64);
+        if bw < 0.3 * w as f64 || bh < 0.3 * h as f64 || bw / bh < 1.0 || bw / bh > 2.4 {
+            return None;
+        }
         let s = self.step;
         Some(Crop { x0: x0 * s, y0: y0 * s, x1: x1 * s, y1: y1 * s })
     }

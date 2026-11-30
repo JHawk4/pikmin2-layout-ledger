@@ -187,6 +187,60 @@ pub fn confidence(c: &[Candidate]) -> Conf {
     }
 }
 
+/// How many wrong Switch states are expected to fit the letters as well as `best` does.
+///
+/// A random 64-bit state gives each letter a uniform speed in [0, 5). The states within
+/// chi-square S of the measured speeds, for some common offset b in [-0.5, 0.5], fill a cylinder
+/// around the offset's line: its length times an (n-1)-ball of radius sqrt(S), in units of each
+/// letter's sigma. Letters at the score's cap count as unconstrained (any of them could be).
+/// On GC the 2^31 states are so few that one good fit is the seed; with 2^64 the count decides.
+pub fn switch_false_count(best: &Candidate, sigma: &[f64]) -> (f64, usize) {
+    const CAP: f64 = 16.0;
+    let pairs: Vec<(f64, f64)> = best.residuals.iter().zip(sigma).filter(|(r, s)| r.is_finite() && s.is_finite()).map(|(r, s)| (*r, *s)).collect();
+    let used: Vec<(f64, f64)> = pairs.iter().cloned().filter(|(r, s)| (r / s).powi(2) < CAP).collect();
+    let (n, total) = (used.len(), pairs.len());
+    if n < 3 {
+        return (f64::INFINITY, n);
+    }
+    // ln of the unit k-ball's volume: pi^(k/2) / Gamma(k/2 + 1)
+    let ln_ball = |k: usize| -> f64 {
+        let mut ln_gamma = if k % 2 == 0 { 0.0 } else { (std::f64::consts::PI.sqrt() / 2.0).ln() }; // Gamma(1), Gamma(3/2)
+        let mut x = if k % 2 == 0 { 1.0 } else { 1.5 };
+        while x < k as f64 / 2.0 + 1.0 - 1e-9 {
+            ln_gamma += x.ln();
+            x += 1.0;
+        }
+        k as f64 / 2.0 * std::f64::consts::PI.ln() - ln_gamma
+    };
+    let chi: f64 = used.iter().map(|(r, s)| (r / s).powi(2)).sum::<f64>().max(n as f64 - 1.0);
+    let mut ln = 64.0 * std::f64::consts::LN_2
+        + 0.5 * used.iter().map(|(_, s)| 1.0 / (s * s)).sum::<f64>().ln()
+        + ln_ball(n - 1)
+        + (n as f64 - 1.0) / 2.0 * chi.ln()
+        + used.iter().map(|(_, s)| s.ln()).sum::<f64>()
+        - n as f64 * 5.0f64.ln();
+    // which letters are the capped ones is free
+    for i in 0..total - n {
+        ln += ((total - i) as f64 / (i + 1) as f64).ln();
+    }
+    (ln.min(60.0).exp(), n)
+}
+
+/// Confidence on Switch: the fit must be one a wrong state would not reach by chance.
+pub fn confidence_switch(c: &[Candidate], sigma: &[f64]) -> Conf {
+    let Some(best) = c.first() else { return Conf::None };
+    let gap = if c.len() > 1 { c[1].score - best.score } else { f64::INFINITY };
+    let per = best.score / best.n_measured().max(1) as f64;
+    let (wrong, n) = switch_false_count(best, sigma);
+    if n >= 10 && per < 4.0 && wrong < 0.02 && gap > 10.0 {
+        Conf::High
+    } else if n >= 7 && per < 6.0 && wrong < 0.5 && gap > 5.0 {
+        Conf::Medium
+    } else {
+        Conf::Low
+    }
+}
+
 fn combinations(items: &[usize], k: usize) -> Vec<Vec<usize>> {
     if k == 0 {
         return vec![vec![]];
@@ -210,10 +264,15 @@ pub fn search_fit(f: &FitResult, max_out: usize) -> (Vec<Candidate>, Conf) {
 /// search_fit for either generator.
 pub fn search_fit_gen(g: Gen, f: &FitResult, max_out: usize) -> (Vec<Candidate>, Conf) {
     let measured: Vec<usize> = (0..f.v.len()).filter(|&i| f.v[i].is_finite() && f.sigma[i].is_finite()).collect();
+    // Switch: the search looks only where the true state can be (lattice::search64), so a fit
+    // that has a seed finds it within a few thousand nodes; a box needing more has too few
+    // letters to name one state. At most one letter is left out (two would be 100+ searches).
+    let (nodes_all, nodes_out) = if g == Gen::Switch { (20_000, 20_000) } else { (500_000, 100_000) };
+    let max_out = if g == Gen::Switch { max_out.min(1) } else { max_out };
     let attempt = |out: &[usize]| -> (Vec<Candidate>, Conf) {
-        match lattice::search_gen(g, &f.v, &f.sigma, out, if out.is_empty() { 500_000 } else { 100_000 }) {
+        match lattice::search_gen(g, &f.v, &f.sigma, out, if out.is_empty() { nodes_all } else { nodes_out }) {
             Ok(c) => {
-                let conf = confidence(&c);
+                let conf = if g == Gen::Switch { confidence_switch(&c, &f.sigma) } else { confidence(&c) };
                 (c, conf)
             }
             Err(_) => (Vec::new(), Conf::None),
@@ -490,8 +549,10 @@ pub fn analyze_entry_with(
             r.confidence = conf;
             r.note = how.clone();
         }
-        if conf != Conf::High && n_meas >= 5 {
-            for (f2, d, k) in timed(3, || fit_with_step(&tracks, num_chars, s_guess, &f, segment)) {
+        // (Switch: none in the quick answer, and only the few best refits after it)
+        if conf != Conf::High && n_meas >= 5 && !(g == Gen::Switch && quick) {
+            let refits = timed(3, || fit_with_step(&tracks, num_chars, s_guess, &f, segment));
+            for (f2, d, k) in refits.into_iter().take(if g == Gen::Switch { 6 } else { usize::MAX }) {
                 let (c2, conf2) = search_fit_gen(g, &f2, 0);
                 if conf2 > r.confidence {
                     r.fit = Some(f2);

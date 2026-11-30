@@ -132,16 +132,41 @@ impl Default for Settings {
 }
 
 fn exe_dir_file() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join("p2live-settings.json"))
+    Some(std::env::current_exe().ok()?.parent()?.join("layout-lens-settings.json"))
+}
+
+/// The per-user settings folder: %APPDATA% on Windows, ~/Library/Application Support on macOS,
+/// $XDG_CONFIG_HOME or ~/.config elsewhere.
+fn config_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("APPDATA") {
+        return Some(d.into());
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if cfg!(target_os = "macos") {
+        return Some(home.join("Library").join("Application Support"));
+    }
+    Some(std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")))
 }
 
 fn appdata_file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("p2live").join("settings.json"))
+    Some(config_dir()?.join("layout-lens").join("settings.json"))
+}
+
+/// Settings saved under the tool's first name (p2live-app).
+fn old_files() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("p2live-settings.json"))) {
+        v.push(d);
+    }
+    if let Some(d) = config_dir() {
+        v.push(d.join("p2live").join("settings.json"));
+    }
+    v
 }
 
 impl Settings {
     pub fn load() -> Settings {
-        for p in [exe_dir_file(), appdata_file()].into_iter().flatten() {
+        for p in [exe_dir_file(), appdata_file()].into_iter().flatten().chain(old_files()) {
             if let Ok(text) = std::fs::read_to_string(&p) {
                 if let Ok(s) = serde_json::from_str(&text) {
                     return s;
