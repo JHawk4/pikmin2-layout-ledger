@@ -22,7 +22,7 @@ png = "0.17"
 cavegen3-cli = { git = "https://github.com/JHawk4/CaveGen3", rev = "803830375accdcbf6e96ba9bd2beb0e45bb26e4b" }
 cavegen3 = { git = "https://github.com/JHawk4/CaveGen3", rev = "803830375accdcbf6e96ba9bd2beb0e45bb26e4b" }
 rayon = "1"
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "links"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit", "links", "x11", "wayland"] }
 tiny_http = "0.12"
 rfd = "0.15"
 # the emoji fonts (egui's default build leaves them out, so symbols on buttons were blank)
@@ -32,6 +32,10 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# cameras on macOS (AVFoundation) and Linux (V4L2): the OBS Virtual Camera is an ordinary camera there
+[target.'cfg(not(windows))'.dependencies]
+nokhwa = { version = "0.10", features = ["input-native", "output-threaded"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

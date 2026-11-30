@@ -1,0 +1,148 @@
+name: Layout Lens
+
+# Builds and packages Layout Lens (p2live/app) for Windows, macOS and Linux.
+# A tag named layout-lens-v* also attaches the packages to that tag's release.
+
+on:
+  push:
+    branches:
+      - claude/obs-realtime-0259c5
+      - worktree-agent-aac4ec38fe75ca5cd
+    paths:
+      - 'p2live/**'
+      - '.github/workflows/layout-lens.yml'
+    tags:
+      - 'layout-lens-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-latest }
+          - { name: macos-arm64, os: macos-latest }
+          - { name: macos-x64, os: macos-15-intel }
+          - { name: linux-x64, os: ubuntu-22.04 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libclang-dev libv4l-dev libudev-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libgl1-mesa-dev
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            p2live/target
+            p2live/app/target
+          key: ${{ matrix.name }}-cargo-${{ hashFiles('p2live/app/Cargo.lock', 'p2live/Cargo.lock') }}
+          restore-keys: ${{ matrix.name }}-cargo-
+
+      - name: Build
+        run: cargo build --release --manifest-path p2live/app/Cargo.toml
+
+      - name: Test the app
+        run: cargo test --release --manifest-path p2live/app/Cargo.toml
+
+      - name: Test the detector
+        run: cargo test --release --manifest-path p2live/Cargo.toml
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path p2live/app/target/release/layout-lens.exe -DestinationPath dist/layout-lens-windows-x64.zip
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist pkg/layout-lens
+          cp p2live/app/target/release/layout-lens pkg/layout-lens/
+          cat > pkg/layout-lens/README-linux.txt <<'EOF'
+          Layout Lens for Linux (x86-64). Not yet run by anyone: please report what happens.
+
+          Run ./layout-lens
+
+          - OBS's Virtual Camera needs the v4l2loopback kernel module
+            (Debian/Ubuntu: sudo apt install v4l2loopback-dkms). Start the Virtual Camera in OBS,
+            then pick it as the input.
+          - Video files need ffmpeg on PATH. YouTube links also need yt-dlp.
+          - The window needs OpenGL and X11 or Wayland. The file picker uses the desktop portal
+            (xdg-desktop-portal); without one, paste the file's path or drop the file on the window.
+          - Settings are saved next to the program, or under ~/.config/layout-lens.
+          EOF
+          sed -i 's/^          //' pkg/layout-lens/README-linux.txt
+          tar -C pkg -czf dist/layout-lens-linux-x64.tar.gz layout-lens
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -e
+          APP="pkg/Layout Lens.app"
+          mkdir -p dist "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp p2live/app/target/release/layout-lens "$APP/Contents/MacOS/layout-lens"
+          # the icon: assets/icon.png at the sizes an .icns holds
+          ICONSET=pkg/icon.iconset
+          mkdir -p "$ICONSET"
+          for s in 16 32 128 256 512; do
+            sips -z $s $s p2live/app/assets/icon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+            d=$((s * 2))
+            sips -z $d $d p2live/app/assets/icon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/icon.icns"
+          cat > "$APP/Contents/Info.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Layout Lens</string>
+            <key>CFBundleDisplayName</key><string>Layout Lens</string>
+            <key>CFBundleIdentifier</key><string>io.github.jhawk4.layout-lens</string>
+            <key>CFBundleExecutable</key><string>layout-lens</string>
+            <key>CFBundleIconFile</key><string>icon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>0.1.0</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>NSCameraUsageDescription</key><string>Layout Lens reads the game picture from the OBS Virtual Camera.</string>
+          </dict>
+          </plist>
+          EOF
+          sed -i '' 's/^          //' "$APP/Contents/Info.plist"
+          plutil -lint "$APP/Contents/Info.plist"
+          codesign --force --deep -s - "$APP"
+          codesign --verify --deep "$APP"
+          ditto -c -k --keepParent "$APP" "dist/layout-lens-${{ matrix.name }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: layout-lens-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/layout-lens-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --prerelease --title "Layout Lens ${tag#layout-lens-v} (test build)" --notes "Test builds of Layout Lens."
+          gh release upload "$tag" dist/* --clobber

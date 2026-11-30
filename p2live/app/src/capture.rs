@@ -105,7 +105,7 @@ pub fn cameras() -> Vec<String> {
     #[cfg(windows)]
     let mut v = crate::dshow::list();
     #[cfg(not(windows))]
-    let mut v: Vec<String> = Vec::new();
+    let mut v = crate::camera::list();
     v.sort_by_key(|n| !n.to_lowercase().contains("obs virtual camera"));
     v
 }
@@ -136,6 +136,8 @@ pub struct Source {
 enum Keep {
     #[cfg(windows)]
     Camera(#[allow(dead_code)] crate::dshow::Camera),
+    #[cfg(not(windows))]
+    Camera(#[allow(dead_code)] crate::camera::Camera),
     Video(Child, Option<JoinHandle<()>>),
 }
 
@@ -165,7 +167,11 @@ impl Source {
                 Ok(Source { rx, fps: cam.fps, w: cam.w, h: cam.h, video: None, _keep: Keep::Camera(cam) })
             }
             #[cfg(not(windows))]
-            SourceSpec::Camera { .. } => Err("cameras are only supported on Windows so far".into()),
+            SourceSpec::Camera { name } => {
+                let (tx, rx) = sync_channel(QUEUE);
+                let cam = crate::camera::Camera::open(name, 720, tx)?;
+                Ok(Source { rx, fps: cam.fps, w: cam.w, h: cam.h, video: None, _keep: Keep::Camera(cam) })
+            }
             SourceSpec::Video { path } => open_video(path, start_s, speed),
         }
     }
@@ -204,7 +210,7 @@ fn resolve_link(url: &str) -> Result<String, String> {
     if let Some(p) = std::env::var_os("P2LIVE_YTDLP") {
         tools.push(p.into());
     }
-    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("yt-dlp.exe"))) {
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" }))) {
         if d.is_file() {
             tools.push(d);
         }

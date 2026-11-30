@@ -246,6 +246,31 @@ p2live-app.exe --headless clip.mp4 --find 7 --run 85 --category key --console sw
 select gives frame 0, the floor card ("Snack Pit / Sublevel 1") gives the level enter, the blue
 level select is skipped, and the plan lists 64-bit seeds.
 
+## macOS and Linux
+
+GitHub builds Layout Lens for both (`.github/workflows/layout-lens.yml`): an Apple silicon and an
+Intel `Layout Lens.app`, and a Linux x86-64 binary. **Nobody has run these builds yet.** They
+compile and their unit tests pass on GitHub's machines; the window and the camera input have
+not been tried on either system.
+
+Two inputs are offered there:
+
+- **Recorded runs** (video files and YouTube links): the same code as on Windows. Needs ffmpeg
+  on PATH, and yt-dlp for links.
+- **The OBS Virtual Camera,** read as an ordinary camera through the `nokhwa` library
+  (`camera.rs`; Windows keeps DirectShow).
+  - **macOS:** OBS 30 or later on macOS 13 or later. The first time, macOS asks whether Layout
+    Lens may use the camera.
+  - **Linux:** OBS's Virtual Camera needs the `v4l2loopback` kernel module
+    (`sudo apt install v4l2loopback-dkms` on Debian and Ubuntu).
+
+**Opening the Mac app:** it is not signed by an Apple developer account, so macOS refuses a
+plain double-click. Right-click the app, choose Open, then Open again. If macOS says the app is
+damaged, run `xattr -dr com.apple.quarantine "Layout Lens.app"` in Terminal.
+
+**Linux:** the window needs OpenGL and X11 or Wayland. The file picker uses the desktop portal;
+without one, paste the path or drop the file on the window.
+
 ## Parts
 
 | file | what |
