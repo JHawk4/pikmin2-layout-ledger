@@ -44,8 +44,10 @@ pub enum Cmd {
     FindFeed(bool),
     /// Draw the current run's layouts again (the layout options changed).
     View(LayoutView),
-    /// Challenge Mode: show this level's floor 1 with this seed (the picked option).
-    ChShow(usize, u64),
+    /// Challenge Mode: draw these levels' floor 1 with these seeds (the picked option first).
+    ChShow(Vec<(usize, u64)>),
+    /// A video source: pause or go on.
+    VideoPause(bool),
     /// Story: a layout seed the user marked as right (the next seeds are searched near it), or
     /// none to forget it.
     Anchor(Option<u64>),
@@ -74,6 +76,7 @@ pub struct Status {
     pub video_len: f64,
     pub video_speed: u32,
     pub video_ended: bool,
+    pub video_paused: bool,
     pub on_entry_screen: bool,
     /// entry screens seen (whether or not they gave a seed)
     pub screens: usize,
@@ -243,22 +246,23 @@ fn render_thread(shared: Arc<Shared>, rx: Receiver<RenderJob>, repaint: Arc<dyn 
     };
     // warm up: the first layout loads the map pictures
     let _ = painter.png("EC-1", 0, &cavegen3_cli::render::Options::default());
-    while let Ok(mut job) = rx.recv() {
-        // only the newest job for an entry matters
-        while let Ok(j) = rx.try_recv() {
-            job = j;
+    let mut pending: VecDeque<RenderJob> = VecDeque::new();
+    loop {
+        // only the newest job of each entry matters
+        if pending.is_empty() {
+            match rx.recv() {
+                Ok(j) => pending.push_back(j),
+                Err(_) => return,
+            }
         }
+        while let Ok(j) = rx.try_recv() {
+            pending.retain(|p| p.key != j.key);
+            pending.push_back(j);
+        }
+        let Some(job) = pending.pop_front() else { continue };
         let t0 = Instant::now();
-        let opts = cavegen3_cli::render::Options { quick_glance: job.view.quick_glance, pretty: job.view.pretty, pod_angle: job.view.pod_angle, ..Default::default() };
         painter.generator = job.rng.cavegen();
-        let res = painter.png(&job.sublevel, job.seed, &opts).map(|(layout, png)| {
-            let angle = layout.objects.iter().find(|o| o.kind == "ship").and_then(|o| o.angle);
-            let png = match angle.filter(|_| job.view.pod_up) {
-                Some(a) => pod_up(&png, a).unwrap_or(png),
-                None => png,
-            };
-            (layout, png)
-        });
+        let res = draw_layout(&painter, &job.sublevel, job.seed, &job.view);
         let score = painter
             .query(&["judge", &job.sublevel, job.judge, &job.seed.to_string(), job.rng.name()])
             .ok()
@@ -267,7 +271,7 @@ fn render_thread(shared: Arc<Shared>, rx: Receiver<RenderJob>, repaint: Arc<dyn 
         let mut entries = shared.entries.lock().unwrap();
         if let Some(e) = entries.iter_mut().find(|e| e.key == job.key && e.layout_seed == Some(job.seed) && e.sublevel_id().as_deref() == Some(&job.sublevel)) {
             match res {
-                Ok((_, png)) => {
+                Ok(png) => {
                     e.png = Some(Arc::new(png));
                     e.render_error = None;
                 }
@@ -298,6 +302,9 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
     // a video's speed (percent; 0 = flat out). Off real time, the detectors work on this thread
     // (nothing is skipped; the video waits for them)
     let mut speed = 100u32;
+    let mut paused = false;
+    // keys of the Challenge Mode layouts drawn (counting down, clear of the story entries')
+    let mut ch_key = usize::MAX;
     // sources are opened (and closed) on threads of their own: a camera can take seconds, or
     // never answer, and nothing here may wait for it
     let (otx, orx) = channel::<(u64, SourceSpec, Result<Source, String>)>();
@@ -337,7 +344,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
                     open_gen += 1;
                     {
                         let mut st = shared.status.lock().unwrap();
-                        *st = Status { detecting: st.detecting, video_speed: speed, ..Default::default() };
+                        *st = Status { detecting: st.detecting, video_speed: speed, video_paused: paused, ..Default::default() };
                         st.source = spec.as_ref().map(|s| s.label());
                         st.opening = spec.is_some();
                     }
@@ -369,6 +376,14 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
                         spawn_open(&otx, open_gen, spec, pos.max(0.0), speed, &repaint);
                         repaint();
                     }
+                }
+                Ok(Cmd::VideoPause(p)) => {
+                    paused = p;
+                    shared.status.lock().unwrap().video_paused = p;
+                    if let Some(v) = source.as_ref().and_then(|s| s.video.as_ref()) {
+                        v.paused.store(p, Ordering::Relaxed);
+                    }
+                    repaint();
                 }
                 Ok(Cmd::VideoSpeed(s)) => {
                     let was_sync = speed != 100;
@@ -453,35 +468,45 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
                         }
                     }
                 }
-                Ok(Cmd::ChShow(level, seed)) => {
+                Ok(Cmd::ChShow(want)) => {
                     let mut entries = shared.entries.lock().unwrap();
-                    let key = usize::MAX - level;
-                    let same = entries.first().is_some_and(|e| e.key == key && e.layout_seed == Some(seed));
+                    let has = |e: &Entry, w: &(usize, u64)| e.cave == format!("CH{}", w.0) && e.layout_seed == Some(w.1);
+                    let same = entries.len() == want.len() && want.iter().all(|w| entries.iter().any(|e| has(e, w)));
                     if !same {
-                        entries.clear();
-                        entries.push(Entry {
-                            key,
-                            cave: format!("CH{level}"),
-                            cave_name: level_name(level).to_string(),
-                            sublevel: Some(1),
-                            sublevel_guess: false,
-                            layout_seed: Some(seed),
-                            confidence: "high".into(),
-                            chained: false,
-                            anchored: false,
-                            base_seed: Some(seed),
-                            nudge: 0,
-                            rng: detect.as_ref().map(|d| d.console).unwrap_or_default(),
-                            ready_s: 0.0,
-                            png: None,
-                            score: None,
-                            render_error: None,
-                            version: 0,
-                        });
-                        let judge = detect.as_ref().map(|d| d.category.judge()).unwrap_or("attk");
-                        let view = detect.as_ref().map(|d| d.view.clone()).unwrap_or_default();
-                        let rng = detect.as_ref().map(|d| d.console).unwrap_or_default();
-                        let _ = rtx.send(RenderJob { key, sublevel: format!("CH{level}-1"), seed, judge, view, rng });
+                        let mut next: Vec<Entry> = Vec::new();
+                        // the picked one last: the Browser Source shows the newest entry
+                        for w in want.iter().rev() {
+                            if let Some(i) = entries.iter().position(|e| has(e, w)) {
+                                next.push(entries.remove(i));
+                                continue;
+                            }
+                            let (level, seed) = *w;
+                            ch_key -= 1;
+                            next.push(Entry {
+                                key: ch_key,
+                                cave: format!("CH{level}"),
+                                cave_name: level_name(level).to_string(),
+                                sublevel: Some(1),
+                                sublevel_guess: false,
+                                layout_seed: Some(seed),
+                                confidence: "high".into(),
+                                chained: false,
+                                anchored: false,
+                                base_seed: Some(seed),
+                                nudge: 0,
+                                rng: detect.as_ref().map(|d| d.console).unwrap_or_default(),
+                                ready_s: 0.0,
+                                png: None,
+                                score: None,
+                                render_error: None,
+                                version: 0,
+                            });
+                            let judge = detect.as_ref().map(|d| d.category.judge()).unwrap_or("attk");
+                            let view = detect.as_ref().map(|d| d.view.clone()).unwrap_or_default();
+                            let rng = detect.as_ref().map(|d| d.console).unwrap_or_default();
+                            let _ = rtx.send(RenderJob { key: ch_key, sublevel: format!("CH{level}-1"), seed, judge, view, rng });
+                        }
+                        *entries = next;
                         drop(entries);
                         shared.version.fetch_add(1, Ordering::SeqCst);
                     }
@@ -512,6 +537,9 @@ fn run(shared: Arc<Shared>, rx: Receiver<Cmd>, stop: Arc<AtomicBool>, repaint: A
             st.opening = false;
             match res {
                 Ok(s) => {
+                    if let Some(v) = &s.video {
+                        v.paused.store(paused, Ordering::Relaxed);
+                    }
                     (st.w, st.h, st.fps) = (s.w, s.h, s.fps);
                     shared.log(format!("opened {} ({}x{} at {:.2} fps)", spec.label(), s.w, s.h, s.fps));
                     source = Some(s);
@@ -713,51 +741,63 @@ fn spawn_open(otx: &Sender<(u64, SourceSpec, Result<Source, String>)>, id: u64, 
         .ok();
 }
 
-/// The picture turned by quarter turns so the pod (facing `degrees`, 0 = down the picture,
-/// 90 = right) points as close to up as it can.
-pub fn pod_up(png: &[u8], degrees: f32) -> Option<Vec<u8>> {
-    let a = degrees.to_radians();
-    // the pod's direction on the picture (y down); k quarter turns clockwise map (x, y) to (-y, x)
-    let (mut x, mut y) = (a.sin(), a.cos());
-    let (mut best, mut turns) = (y, 0);
-    for k in 1..4 {
-        (x, y) = (-y, x);
-        if y < best - 1e-4 {
-            (best, turns) = (y, k);
+/// One clockwise quarter turn of a layout's coordinates (the picture's x right, z down): what
+/// was at the top goes to the right. Icons are then drawn upright, as the layout is drawn after.
+fn quarter_turn(l: &mut cavegen3_cli::render::Layout) {
+    const UNIT: f32 = 170.0; // world units per grid cell
+    let hw = l.height * UNIT;
+    let pt = |x: f32, z: f32| (hw - z, x);
+    for u in &mut l.units {
+        (u.x, u.z, u.w, u.h) = (l.height - (u.z + u.h), u.x, u.h, u.w);
+        u.rot = (u.rot + 1) % 4;
+        // water boxes are measured from the unit's centre
+        for w in &mut u.water {
+            *w = [-w[3], w[0], -w[1], w[2]];
         }
     }
-    if turns == 0 {
-        return None;
-    }
-    let mut dec = png::Decoder::new(std::io::Cursor::new(png));
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = dec.read_info().ok()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let (w, h, ch) = (info.width as usize, info.height as usize, info.color_type.samples());
-    let mut src = buf[..w * h * ch].to_vec();
-    let (mut w, mut h) = (w, h);
-    for _ in 0..turns {
-        // clockwise: the pixel at (x, y) goes to (h - 1 - y, x) of an h x w picture
-        let mut dst = vec![0u8; w * h * ch];
-        for yy in 0..h {
-            for xx in 0..w {
-                let (nx, ny) = (h - 1 - yy, xx);
-                dst[(ny * h + nx) * ch..(ny * h + nx) * ch + ch].copy_from_slice(&src[(yy * w + xx) * ch..(yy * w + xx) * ch + ch]);
+    for o in &mut l.objects {
+        (o.x, o.z) = pt(o.x, o.z);
+        o.angle = o.angle.map(|a| a - 90.0);
+        o.dir = o.dir.map(|d| (d + 1) % 4);
+        if let Some(p) = o.path.as_mut() {
+            for c in p.chunks_exact_mut(2) {
+                (c[0], c[1]) = pt(c[0], c[1]);
             }
         }
-        src = dst;
-        (w, h) = (h, w);
     }
-    let mut out = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
-        enc.set_color(info.color_type);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.set_compression(png::Compression::Fast);
-        enc.write_header().ok()?.write_image_data(&src).ok()?;
+    for sp in &mut l.spawnpoints {
+        (sp.x, sp.z) = pt(sp.x, sp.z);
+        sp.angle -= 90.0;
     }
-    Some(out)
+    for d in &mut l.doors {
+        (d.x, d.z) = pt(d.x, d.z);
+        d.dir = (d.dir + 1) % 4;
+    }
+    for w in &mut l.waypoints {
+        (w.x, w.z) = pt(w.x, w.z);
+    }
+    (l.width, l.height) = (l.height, l.width);
+}
+
+/// Turn a layout by quarter turns so the pod (its angle: 0 = down the picture, 90 = right)
+/// faces as close to up as it can.
+fn face_pod_up(l: &mut cavegen3_cli::render::Layout) {
+    let Some(a) = l.objects.iter().find(|o| o.kind == "ship").and_then(|o| o.angle) else { return };
+    // each clockwise turn takes 90 off the angle; up is 180
+    let off = |a: f32| ((a - 180.0).rem_euclid(360.0) - 180.0).abs() - 180.0;
+    let turns = (0..4).min_by(|&i, &j| off(a - 90.0 * i as f32).abs().total_cmp(&off(a - 90.0 * j as f32).abs())).unwrap_or(0);
+    for _ in 0..turns {
+        quarter_turn(l);
+    }
+}
+
+/// A layout's picture as the app shows it: turned so the pod faces up, with the pod's arrow.
+pub fn draw_layout(painter: &cavegen3_cli::Painter, sublevel: &str, seed: u64, view: &LayoutView) -> Result<Vec<u8>, String> {
+    let opts = cavegen3_cli::render::Options { quick_glance: view.quick_glance, pretty: view.pretty, pod_angle: true, ..Default::default() };
+    let mut layout = painter.layout(sublevel, seed, opts.needs_details())?;
+    face_pod_up(&mut layout);
+    let pixmap = cavegen3_cli::render::render(&layout, &opts, &painter.assets)?;
+    pixmap.encode_png().map_err(|e| e.to_string())
 }
 
 // the core detector's console and anchor (p2live::live)

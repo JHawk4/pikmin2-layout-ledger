@@ -23,7 +23,8 @@ pub struct App {
     overlay: Overlay,
     screen: Screen,
     preview: Option<(u64, TextureHandle, [usize; 2])>,
-    layout: Option<(usize, u64, TextureHandle, [usize; 2])>,
+    /// layout pictures by entry key: (the entry's version, the texture, its size)
+    layout: std::collections::HashMap<usize, (u64, TextureHandle, [usize; 2])>,
     /// the entry shown large (None: the newest)
     selected: Option<usize>,
     toast: Option<(String, Instant)>,
@@ -78,7 +79,7 @@ impl App {
         let engine = Engine::start(Box::new(move || ctx.request_repaint()));
         let settings = Settings::load();
         let overlay = server::start(engine.shared.clone(), settings.port);
-        let mut app = App { engine, settings, overlay, screen: Screen::Main, preview: None, layout: None, selected: None, toast: None, show_log: false, saved_hint: None, anchor_text: String::new(), seek_drag: None };
+        let mut app = App { engine, settings, overlay, screen: Screen::Main, preview: None, layout: Default::default(), selected: None, toast: None, show_log: false, saved_hint: None, anchor_text: String::new(), seek_drag: None };
         match app.settings.profile().cloned() {
             Some(p) => app.start_profile(&p),
             None => app.screen = Screen::Wizard(app.new_wizard(None)),
@@ -174,12 +175,15 @@ impl App {
 
     fn layout_texture(&mut self, ctx: &egui::Context, e: &Entry) -> Option<(TextureHandle, [usize; 2])> {
         let png = e.png.as_ref()?;
-        if self.layout.as_ref().is_none_or(|(k, v, _, _)| *k != e.key || *v != e.version) {
+        if self.layout.get(&e.key).is_none_or(|(v, _, _)| *v != e.version) {
             let img = decode_png(png)?;
             let size = img.size;
-            self.layout = Some((e.key, e.version, ctx.load_texture("layout", img, TextureOptions::LINEAR), size));
+            if self.layout.len() > 24 {
+                self.layout.clear();
+            }
+            self.layout.insert(e.key, (e.version, ctx.load_texture(format!("layout{}", e.key), img, TextureOptions::LINEAR), size));
         }
-        self.layout.as_ref().map(|(_, _, t, s)| (t.clone(), *s))
+        self.layout.get(&e.key).map(|(_, t, s)| (t.clone(), *s))
     }
 }
 
@@ -768,6 +772,7 @@ impl App {
                     self.engine.send(Cmd::NewRun);
                     self.selected = None;
                 }
+                ui.hyperlink_to("Suggestion box", SUGGEST_URL).on_hover_text("Ideas and problems: a short form on the Layout Ledger site");
                 if ui.button("📋 Copy Browser Source URL").on_hover_text(format!("{}\nIn OBS: Sources › + › Browser, paste it as the URL", self.overlay.url())).clicked() {
                     ctx.copy_text(self.overlay.url());
                     self.toast(format!("Copied {}", self.overlay.url()));
@@ -786,7 +791,7 @@ impl App {
                     if status.w > 0 && (status.w, status.h) != p.frame_size {
                         ui.colored_label(WARN, format!("the input is {}×{} but was {}×{} at setup: run Setup again", status.w, status.h, p.frame_size.0, p.frame_size.1));
                     }
-                    ui.label(RichText::new(format!("{} · {}", p.category.label(), if p.language == Language::Auto { "any language".into() } else { p.language.label().to_string() })).weak());
+                    ui.label(RichText::new(format!("{} · {} · {}", p.category.label(), p.console.label(), if p.language == Language::Auto { "any language".into() } else { p.language.label().to_string() })).weak());
                 }
                 if status.on_entry_screen {
                     ui.colored_label(ACCENT, "● reading the cave name…");
@@ -812,6 +817,7 @@ impl App {
         }
         let entries = self.engine.shared.entries.lock().unwrap().clone();
         egui::Panel::right("run").resizable(true).default_size(270.0).show(ui, |ui| {
+          egui::ScrollArea::vertical().id_salt("runpane").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("This run").strong());
@@ -821,7 +827,13 @@ impl App {
                     self.toast("Copied the run's seeds");
                 }
             });
-            egui::ScrollArea::vertical().max_height(ui.available_height() * 0.55).stick_to_bottom(true).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("runlist")
+                .max_height(260.0)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 if entries.is_empty() {
                     ui.label(RichText::new("Sublevels show here as you enter them.").weak());
                 }
@@ -842,8 +854,6 @@ impl App {
                 let mut view = self.settings.profiles[i].view.clone();
                 ui.checkbox(&mut view.quick_glance, "QuickGlance (discs behind what matters)");
                 ui.checkbox(&mut view.pretty, "Pretty (floor pictures)");
-                ui.checkbox(&mut view.pod_angle, "Pod angle (an arrow for the way it faces)");
-                ui.checkbox(&mut view.pod_up, "Turn the layout so the pod faces up").on_hover_text("By quarter turns, as close to up as it gets");
                 if view != self.settings.profiles[i].view {
                     self.settings.profiles[i].view = view.clone();
                     self.save();
@@ -865,6 +875,7 @@ impl App {
                 }
             });
             ui.checkbox(&mut self.show_log, "Show the log");
+          });
         });
 
         if self.show_log {
@@ -909,6 +920,7 @@ impl App {
     }
 }
 
+const SUGGEST_URL: &str = "https://jhawk4.github.io/pikmin2-layout-ledger/suggest.html";
 const VIDEO_EXT: [&str; 8] = ["mp4", "mkv", "mov", "webm", "avi", "flv", "ts", "m4v"];
 
 fn clock(s: f64) -> String {
@@ -923,13 +935,17 @@ impl App {
         let len = status.video_len.max(1.0);
         ui.horizontal(|ui| {
             let mut seek: Option<f64> = None;
+            let paused = status.video_paused;
+            if ui.small_button(if paused { "▶" } else { "⏸" }).on_hover_text(if paused { "Play" } else { "Pause" }).clicked() {
+                self.engine.send(Cmd::VideoPause(!paused));
+            }
             for (label, d, tip) in [("⏮", f64::NEG_INFINITY, "From the start"), ("−5 m", -300.0, "Back 5 minutes"), ("−30 s", -30.0, "Back 30 seconds"), ("+30 s", 30.0, "Ahead 30 seconds"), ("+5 m", 300.0, "Ahead 5 minutes")] {
                 if ui.small_button(label).on_hover_text(tip).clicked() {
                     seek = Some((pos + d).clamp(0.0, len - 1.0));
                 }
             }
             let mut v = self.seek_drag.unwrap_or(pos);
-            ui.spacing_mut().slider_width = (ui.available_width() - 330.0).max(120.0);
+            ui.spacing_mut().slider_width = (ui.available_width() - 390.0).max(120.0);
             let r = ui.add(egui::Slider::new(&mut v, 0.0..=len).show_value(false));
             if r.dragged() || r.changed() {
                 self.seek_drag = Some(v);
@@ -953,6 +969,8 @@ impl App {
             }
             if status.video_ended {
                 ui.colored_label(ACCENT, "end of the video");
+            } else if paused {
+                ui.colored_label(ACCENT, "paused");
             } else if status.opening {
                 ui.spinner();
             }
@@ -1000,6 +1018,7 @@ impl App {
         let realtime = ch.mode.realtime();
 
         egui::Panel::right("levels").resizable(true).default_size(300.0).show(ui, |ui| {
+          egui::ScrollArea::vertical().id_salt("chpane").show(ui, |ui| {
             ui.add_space(4.0);
             if !ch.rolls.is_empty() {
                 egui::CollapsingHeader::new(format!("Rolls read ({})", ch.rolls.len())).default_open(false).show(ui, |ui| {
@@ -1066,34 +1085,45 @@ impl App {
             }
             ui.separator();
             egui::CollapsingHeader::new("Manip settings").default_open(false).show(ui, |ui| {
+                ui.label(RichText::new("Hover a setting for what it does.").weak().size(12.0));
+                let mut rows = manip.options_shown as u32;
+                if ui.add(egui::Slider::new(&mut rows, 1..=30).text("options listed")).on_hover_text("Rows in the options table, best first.\n1 shows just the best level and seed; more rows show the alternatives to pick from.").changed() {
+                    manip.options_shown = rows as usize;
+                }
+                let mut pics = manip.layouts_shown as u32;
+                if ui.add(egui::Slider::new(&mut pics, 1..=4).text("layouts drawn")).on_hover_text("Layout pictures side by side: the picked option's first, then the next best.").changed() {
+                    manip.layouts_shown = pics as usize;
+                }
                 if !realtime {
-                    ui.add(egui::Slider::new(&mut manip.rank_threshold, 0.1..=20.0).text("best % of layouts"));
-                    ui.add(egui::Slider::new(&mut manip.max_wait_s, 10.0..=600.0).text("seconds ahead"));
+                    ui.add(egui::Slider::new(&mut manip.rank_threshold, 0.1..=20.0).text("best % of layouts"))
+                        .on_hover_text("Score attack: only layouts ranked in the best this-many percent of the level's random layouts are offered.\nLower = pickier, and longer waits for a seed.");
+                    ui.add(egui::Slider::new(&mut manip.max_wait_s, 10.0..=600.0).text("seconds ahead"))
+                        .on_hover_text("Score attack: how long you are willing to wait on the level select.\nThe menu moves to a new seed about every 5 seconds, so 180 looks at about 36 seeds.");
                 } else {
-                    ui.add(egui::Slider::new(&mut manip.first_level_wait_s, 10.0..=600.0).text("first level: seconds ahead"));
-                    let kind = ch.mode.kind().to_string();
-                    let mut path = manip.times_tables.get(&kind).cloned().unwrap_or_default();
-                    ui.label(format!("CaveGen's own times table ({kind}), optional (else the built-in one):"));
-                    if ui.add(egui::TextEdit::singleline(&mut path).hint_text("…\\files\\times_table_key.txt")).changed() {
-                        if path.trim().is_empty() {
-                            manip.times_tables.remove(&kind);
-                        } else {
-                            manip.times_tables.insert(kind.clone(), path.trim().trim_matches('"').to_string());
-                        }
-                    }
+                    ui.add(egui::Slider::new(&mut manip.first_level_wait_s, 10.0..=600.0).text("first level: seconds ahead"))
+                        .on_hover_text("Before the run's first level the clock is not running, so waiting is cheap: this many seconds of seeds are looked at.\nAfter that, only the next 5 seeds (about 25 s).");
+                    ui.add(egui::Slider::new(&mut manip.give_up_per_second_wait, 0.0..=1.0).text("first level: cost of waiting"))
+                        .on_hover_text("Seconds of layout time given up per second waited before the first level.\n0.03: waiting 100 s must find a layout 3 s faster. 1 treats the wait as run time.");
+                    ui.add(egui::Slider::new(&mut manip.give_up_per_second_vol, 0.0..=2.0).text("play swingy levels early"))
+                        .on_hover_text("Levels whose later floors vary a lot are worth playing early, while a reset is cheap.\nThis many seconds are given up per second of that variation (it fades to 0 by the run's end). 0 turns it off.");
                 }
                 ui.add(egui::Slider::new(&mut manip.seconds_of_delay, 0.0..=5.0).text("seconds of delay"))
-                    .on_hover_text("Frame 0 (\"Don't Save\") is this long before the last black frame after the results.\nGetting the seed before the target: lower it; after: raise it.");
-                ui.add(egui::Slider::new(&mut manip.frames_to_scroll_level, 5..=60).text("frames per menu move"));
+                    .on_hover_text("The countdown starts from the \"Don't Save\" press, taken as this long before the last black frame of the fade after the results.\nIf you keep getting the seed BEFORE the target, lower it; AFTER the target, raise it.");
+                ui.add(egui::Slider::new(&mut manip.frames_to_scroll_level, 5..=60).text("frames per menu move"))
+                    .on_hover_text("How long one cursor move on the level select takes you, in frames (30 a second).\nOptions whose window would pass before you could scroll there are left out.");
+                ui.add(egui::Slider::new(&mut manip.frames_to_select_level, 0..=180).text("frames to react"))
+                    .on_hover_text("The least time from the level select appearing to an A press, in frames. Windows that end sooner are left out.");
+                ui.add(egui::Slider::new(&mut manip.frames_needed_for_window, 1..=60).text("smallest window (frames)"))
+                    .on_hover_text("Options whose A-press window is this short or shorter are left out as too hard to hit (10 frames = a third of a second).");
                 ui.checkbox(&mut manip.detect_title_loops, "Detect title-screen loops (+4505)")
-                    .on_hover_text("With no level entered, an even number of fades on the level select is a loop through the title demo: the plan is made again 4505 draws on.");
-                ui.label("Special targets (CaveGen's @CH lines):");
+                    .on_hover_text("Left alone, the level select runs the title demo and comes back 4505 RNG draws later.\nWith no level entered, an even number of fades counts as such a loop and the plan is made again.\nTurn it off if plans change when they should not (a missed floor card can look like a loop).");
+                ui.label("Special targets:").on_hover_text("Seeds you want whenever they come near, as CaveGen's lines: @CH18,151AC72B,195B5B5E\nThe nearest one ahead shows above the options, with the title loops it is away.");
                 ui.add(egui::TextEdit::multiline(&mut manip.special_targets).hint_text("@CH18,151AC72B,195B5B5E").desired_rows(2).font(egui::TextStyle::Monospace));
                 let mut far = manip.max_dist_to_consider as f64;
-                if ui.add(egui::Slider::new(&mut far, 1e3..=1e9).logarithmic(true).text("draws ahead at most")).changed() {
+                if ui.add(egui::Slider::new(&mut far, 1e3..=1e9).logarithmic(true).text("draws ahead at most")).on_hover_text("Special targets further ahead than this many RNG draws are not shown (a title loop is 4505 draws).").changed() {
                     manip.max_dist_to_consider = far as u64;
                 }
-                ui.label("Splits, CH1..CH30 (m.ss, for the delta):");
+                ui.label("Splits, CH1..CH30 (m.ss):").on_hover_text("Your target time for each level, 30 numbers: 1.20 is 1 minute 20 seconds.\n\"vs splits\" compares the run's time with the summed splits of the levels played.");
                 let mut text = manip.splits.iter().map(|v| format!("{v:.2}")).collect::<Vec<_>>().join(",");
                 if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).font(egui::TextStyle::Monospace)).changed() {
                     let v: Vec<f64> = text.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -1120,6 +1150,7 @@ impl App {
                 ui.painter().image(tex.id(), avail, uv, Color32::WHITE);
             }
             ui.checkbox(&mut self.show_log, "Show the log");
+          });
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1210,22 +1241,49 @@ impl App {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
             }
-            ui.add_space(4.0);
+            let rows = ch.settings.options_shown.clamp(1, plan.options.len());
+            let pics = ch.settings.layouts_shown.clamp(1, 4).min(plan.options.len());
+            {
+                // the picked option's numbers, in words
+                let o = &plan.options[sel];
+                let mut line = format!("seed {}  ·  {} menu advance{}  ·  layout in the best {:.1}%  ·  {:+.0} vs the level's average", plan.rng.hex(o.seed), o.advances, if o.advances == 1 { "" } else { "s" }, o.rank, o.delta);
+                if !realtime {
+                    line = format!("seed {}  ·  {} menu advance{}  ·  layout in the best {:.1}%", plan.rng.hex(o.seed), o.advances, if o.advances == 1 { "" } else { "s" }, o.rank);
+                }
+                if o.no_key {
+                    line += "  ·  NO KEY on this floor";
+                }
+                ui.label(RichText::new(line).monospace());
+            }
             let mut pick = None;
-            ui.columns(2, |cols| {
-                egui::ScrollArea::vertical().id_salt("opts").show(&mut cols[0], |ui| {
-                    egui::Grid::new("options").striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
-                        for h in ["#", "level", "moves", "A in", "window", "seed", "adv", "rank", "Δ"] {
-                            ui.label(RichText::new(h).weak());
+            if rows > 1 {
+                ui.add_space(2.0);
+                egui::ScrollArea::vertical().id_salt("opts").max_height((ui.available_height() * 0.32).max(60.0)).show(ui, |ui| {
+                    egui::Grid::new("options").striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
+                        for (h, tip) in [
+                            ("#", "Best first; click a row to pick it"),
+                            ("level", ""),
+                            ("moves", "Cursor moves from the last level: U, D, L, R"),
+                            ("A in", "Seconds until its window opens"),
+                            ("window", "Seconds the window stays open"),
+                            ("seed", ""),
+                            ("adv", "Menu advances waited for"),
+                            ("rank", "Where the layout ranks among the level's random layouts (0% = best)"),
+                            ("Δ", "Against the level's average (full-game modes) or its best 5% (score attack); lower is better"),
+                        ] {
+                            let r = ui.label(RichText::new(h).weak());
+                            if !tip.is_empty() {
+                                r.on_hover_text(tip);
+                            }
                         }
                         ui.end_row();
-                        for (i, o) in plan.options.iter().enumerate() {
+                        for (i, o) in plan.options.iter().take(rows).enumerate() {
                             let (t, w) = countdown(o);
                             let txt = |s: String| RichText::new(s).monospace();
                             if ui.selectable_label(i == sel, txt(format!("{}", i + 1))).clicked() {
                                 pick = Some(i);
                             }
-                            if ui.selectable_label(i == sel, txt(format!("CH{}", o.level))).on_hover_text(crate::chengine::level_name(o.level)).clicked() {
+                            if ui.selectable_label(i == sel, txt(format!("CH{} {}", o.level, crate::chengine::level_name(o.level)))).clicked() {
                                 pick = Some(i);
                             }
                             ui.label(txt(o.scroll.clone()));
@@ -1245,29 +1303,44 @@ impl App {
                         }
                     });
                 });
-                let o = &plan.options[sel];
-                let entries = shared.entries.lock().unwrap().clone();
-                match entries.first().filter(|e| e.key == usize::MAX - o.level && e.layout_seed == Some(o.seed)) {
-                    Some(e) => {
-                        let e = e.clone();
-                        if let Some((tex, size)) = self.layout_texture(ctx, &e) {
-                            let avail = Rect::from_min_size(cols[1].cursor().min, cols[1].available_size());
-                            cols[1].allocate_rect(avail, Sense::hover());
-                            cols[1].painter().image(tex.id(), fit(avail, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                        } else {
-                            cols[1].label("drawing…");
+            }
+            ui.add_space(4.0);
+            // the layouts: the picked option's, then the next best ones
+            let mut shown: Vec<usize> = vec![sel];
+            shown.extend((0..plan.options.len()).filter(|i| *i != sel).take(pics - 1));
+            let want: Vec<(usize, u64)> = shown.iter().map(|&i| (plan.options[i].level, plan.options[i].seed)).collect();
+            let entries = shared.entries.lock().unwrap().clone();
+            let find = |w: &(usize, u64)| entries.iter().find(|e| e.cave == format!("CH{}", w.0) && e.layout_seed == Some(w.1)).cloned();
+            if entries.len() != want.len() || want.iter().any(|w| find(w).is_none()) {
+                self.engine.send(Cmd::ChShow(want.clone()));
+            }
+            let area = Rect::from_min_size(ui.cursor().min, ui.available_size());
+            ui.allocate_rect(area, Sense::hover());
+            let cell_w = area.width() / pics as f32;
+            for (k, (&i, w)) in shown.iter().zip(&want).enumerate() {
+                let cell = Rect::from_min_size(Pos2::new(area.min.x + k as f32 * cell_w, area.min.y), Vec2::new(cell_w - 6.0, area.height()));
+                let o = &plan.options[i];
+                let caption = format!("{}. CH{} {}  {}", i + 1, o.level, crate::chengine::level_name(o.level), plan.rng.hex(o.seed));
+                if pics > 1 {
+                    ui.painter().text(cell.min, egui::Align2::LEFT_TOP, caption, egui::FontId::proportional(14.0), if i == sel { ACCENT } else { Color32::LIGHT_GRAY });
+                }
+                let pic = if pics > 1 { Rect::from_min_max(Pos2::new(cell.min.x, cell.min.y + 20.0), cell.max) } else { cell };
+                match find(w) {
+                    Some(e) => match self.layout_texture(ctx, &e) {
+                        Some((tex, size)) => {
+                            ui.painter().image(tex.id(), fit(pic, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                         }
-                    }
+                        None => {
+                            ui.painter().text(pic.min, egui::Align2::LEFT_TOP, e.render_error.clone().unwrap_or_else(|| "drawing…".into()), egui::FontId::proportional(14.0), Color32::GRAY);
+                        }
+                    },
                     None => {
-                        self.engine.send(Cmd::ChShow(o.level, o.seed));
+                        ui.painter().text(pic.min, egui::Align2::LEFT_TOP, "drawing…", egui::FontId::proportional(14.0), Color32::GRAY);
                     }
                 }
-            });
+            }
             if let Some(i) = pick {
                 shared.ch.lock().unwrap().selected = i;
-            }
-            if !ch.run.played.is_empty() || ch.run.last.is_some() {
-                ui.label(RichText::new(format!("menu cursor on CH{}", ch.run.last.unwrap_or(8))).weak());
             }
         });
         if self.show_log {
@@ -1356,7 +1429,7 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let mut parts = vec![format!("fades {}", ch.fades), format!("level enters {}", ch.level_enters)];
+            let mut parts = vec![format!("menu cursor on CH{}", ch.run.last.unwrap_or(8)), format!("fades {}", ch.fades), format!("level enters {}", ch.level_enters)];
             if ch.title_loops > 0 {
                 parts.push(format!("title loops {}", ch.title_loops));
             }

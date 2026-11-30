@@ -24,6 +24,18 @@ pub struct Info {
     pub frames: usize,
 }
 
+/// A command that opens no console window (a GUI app would flash one up for each ffmpeg run).
+fn quiet(program: String) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
 fn ffmpeg() -> String {
     std::env::var("P2LIVE_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
 }
@@ -39,7 +51,7 @@ fn ratio(s: &str) -> f64 {
 }
 
 pub fn probe(path: &str) -> std::io::Result<Info> {
-    let out = Command::new(ffprobe())
+    let out = quiet(ffprobe())
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames:format=duration", "-of", "json", path])
         .output()?;
     let j: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(std::io::Error::other)?;
@@ -65,7 +77,7 @@ pub fn decode(path: &str, info: &Info, fps: f64, feed: Feed, start: usize, n: us
         return Ok(Vec::new());
     }
     let t = if start == 0 { 0.0 } else { (start as f64 - 0.5) / fps };
-    let mut child = Command::new(ffmpeg())
+    let mut child = quiet(ffmpeg())
         .args(["-v", "error", "-nostdin", "-ss", &format!("{t:.6}"), "-i", path, "-frames:v", &n.to_string(), "-an", "-vf", "scale=in_color_matrix=bt601", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -149,7 +161,7 @@ pub struct Stream {
 impl Stream {
     pub fn open(path: &str, info: &Info, feed: Feed, start: usize) -> std::io::Result<Self> {
         let t = if start == 0 { 0.0 } else { (start as f64 - 0.5) / info.fps };
-        let mut child = Command::new(ffmpeg())
+        let mut child = quiet(ffmpeg())
             .args(["-v", "error", "-nostdin", "-ss", &format!("{t:.6}"), "-i", path, "-an", "-vf", "scale=in_color_matrix=bt601", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

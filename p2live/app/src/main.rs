@@ -97,11 +97,7 @@ fn main() {
             for _ in 0..2 {
                 let t1 = Instant::now();
                 // as the app draws it: the pod's arrow, turned so the pod faces up
-                let opts = cavegen3_cli::render::Options { quick_glance: true, pod_angle: true, ..Default::default() };
-                let (layout, png) = painter.png(&args[2], seed, &opts).expect("render");
-                let angle = layout.objects.iter().find(|o| o.kind == "ship").and_then(|o| o.angle);
-                println!("pod angle {angle:?}");
-                let png = angle.and_then(|a| engine::pod_up(&png, a)).unwrap_or(png);
+                let png = engine::draw_layout(&painter, &args[2], seed, &settings::LayoutView::default()).expect("render");
                 println!("rendered in {:.3} s, {} bytes", t1.elapsed().as_secs_f64(), png.len());
                 std::fs::write(&args[4], png).unwrap();
             }

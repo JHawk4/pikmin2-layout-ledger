@@ -16,7 +16,6 @@
 //! Switch (an emulator at a locked 30 fps) is an assumption, not checked on video.
 
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
 use std::sync::OnceLock;
 
 use cavegen3::jhawk_judge::{JhawkJudge, JudgeType};
@@ -291,8 +290,10 @@ pub struct ManipSettings {
     pub frames_needed_for_window: i64,
     pub frames_to_select_level: i64,
     pub frames_to_scroll_level: i64,
-    /// CaveGen's own times tables (4 GiB each), per kind, instead of the built-in ones
-    pub times_tables: HashMap<String, String>,
+    /// rows of the options table (the best first)
+    pub options_shown: usize,
+    /// layouts drawn side by side (the picked option's, then the next best)
+    pub layouts_shown: usize,
     /// special targets, CaveGen's `@CH18,151AC72B,...` lines (or `CH18 151AC72B ...`)
     pub special_targets: String,
     /// special targets further than this many draws are not shown
@@ -317,7 +318,8 @@ impl Default for ManipSettings {
             frames_needed_for_window: 10,
             frames_to_select_level: 60,
             frames_to_scroll_level: 20,
-            times_tables: HashMap::new(),
+            options_shown: 1,
+            layouts_shown: 1,
             special_targets: String::new(),
             max_dist_to_consider: 10_000_000,
             splits: DEFAULT_SPLITS.to_vec(),
@@ -326,14 +328,6 @@ impl Default for ManipSettings {
     }
 }
 
-/// CaveGen's times table file: 2^30 big-endian f32, indexed by the set of levels still to play.
-fn times_table_file(path: &str, mask: u32) -> Option<f64> {
-    let mut f = std::fs::File::open(path).ok()?;
-    f.seek(SeekFrom::Start(4 * mask as u64)).ok()?;
-    let mut b = [0u8; 4];
-    f.read_exact(&mut b).ok()?;
-    Some(f32::from_be_bytes(b) as f64)
-}
 
 /// Special targets: (level, seed) from lines like `@CH18,151AC72B,195B5B5E` or `CH18 151AC72B`.
 /// Anything after `#` is a comment.
@@ -399,8 +393,6 @@ pub enum TableSource {
     None,
     /// the built-in 900-number table
     Builtin { samples: usize },
-    /// CaveGen's 4 GiB file
-    File(String),
     /// full-game mode with no table: greedy
     Greedy,
 }
@@ -517,12 +509,9 @@ pub fn plan(inp: &PlanInput, run: &RunState, cfg: &ManipSettings) -> Result<Plan
     };
 
     let unplayed: u32 = (1..=30).filter(|l| !run.played.contains(l)).fold(0u32, |m, l| m | 1 << (l - 1));
-    let file = cfg.times_tables.get(kind).filter(|p| std::path::Path::new(p).is_file()).cloned();
     let builtin: Option<&TimesTable> = times::embedded(kind);
     let table = if !mode.realtime() {
         TableSource::None
-    } else if let Some(f) = &file {
-        TableSource::File(f.clone())
     } else if let Some(t) = builtin {
         TableSource::Builtin { samples: t.samples }
     } else {
@@ -533,8 +522,7 @@ pub fn plan(inp: &PlanInput, run: &RunState, cfg: &ManipSettings) -> Result<Plan
         let Some(st) = stats(&format!("CH{l}-1"), kind) else { continue };
         let bp = &rank_file()[&format!("CH{l}-1-{kind}")];
         // the level's average and no-key score: CaveGen3's (the table's) when built in
-        // (with CaveGen's own table file, the rank file's, as that table was built from it)
-        let (mean, mean_valid) = match builtin.and_then(|t| t.level(l)).filter(|_| matches!(table, TableSource::Builtin { .. })) {
+        let (mean, mean_valid) = match builtin.and_then(|t| t.level(l)) {
             Some(ls) => (ls.mean, ls.mean_valid),
             None => (st.mean, st.mean_valid),
         };
@@ -542,7 +530,6 @@ pub fn plan(inp: &PlanInput, run: &RunState, cfg: &ManipSettings) -> Result<Plan
         let orpg = late_stdev(l, kind) * cfg.give_up_per_second_vol * (1.0 - run.played.len() as f64 / 30.0);
         let rest = unplayed & !(1 << (l - 1));
         let remaining = match &table {
-            TableSource::File(p) => times_table_file(p, rest).unwrap_or(0.0),
             TableSource::Builtin { .. } => builtin.map(|t| t.value(rest)).unwrap_or(0.0),
             _ => 0.0,
         };
@@ -572,7 +559,8 @@ pub fn plan(inp: &PlanInput, run: &RunState, cfg: &ManipSettings) -> Result<Plan
         }
     }
     options.sort_by(|a, b| a.cost.partial_cmp(&b.cost).unwrap());
-    let show = if !mode.realtime() || first_level { 30 } else { 5 };
+    // (the window shows the first `options_shown` of these)
+    let show = 30;
     let mut out = Vec::new();
     for mut o in options {
         // score attack: ignored and played levels and layouts outside the rank threshold are out

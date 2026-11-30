@@ -86,15 +86,11 @@ pub struct LayoutView {
     pub quick_glance: bool,
     /// Draw the vanilla map units as pictures of the real floor.
     pub pretty: bool,
-    /// An arrow for the way the pod faces (CaveGen's -drawPodAngle).
-    pub pod_angle: bool,
-    /// Turn the picture by quarter turns so the pod faces as close to up as it can.
-    pub pod_up: bool,
 }
 
 impl Default for LayoutView {
     fn default() -> Self {
-        LayoutView { quick_glance: true, pretty: false, pod_angle: true, pod_up: true }
+        LayoutView { quick_glance: true, pretty: false }
     }
 }
 

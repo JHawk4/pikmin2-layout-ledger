@@ -49,15 +49,15 @@ folder is not writable). Later starts go straight to the main view.
   an extra draw. The count shows beside the seed; "reset" goes back. Marking the seed right
   (the anchor) uses the one shown.
 - **The layout picture** shows the pod's facing as an arrow and is turned by quarter turns so the
-  pod faces as close to up as it can. Both can be switched off under the run list. The icons
-  turn with the picture.
+  pod faces as close to up as it can. The layout's coordinates are turned before it is drawn, so
+  every icon stays upright.
 
 ## Recorded runs
 
 A video file or a YouTube link is an input like a camera, for reading the seeds of a past run
 and for testing. **Open video…** in the top bar starts a setup with a file.
 
-- **A bar under the top row** shows where the video is, with a slider and buttons to jump back
+- **A bar under the top row** shows where the video is, with pause, a slider and buttons to jump back
   and ahead (start, ±30 s, ±5 min).
 - **Speed:** 1×, 2×, 4×, 8×, or "as fast as possible". Off 1×, every screen is read before the
   video moves on, so nothing is skipped however slow the PC is.
@@ -107,8 +107,14 @@ These modes are CaveGen's real-time manip (`Manip.java`, `Seed.java`), ported:
    - **Special targets** (CaveGen's `@CH18,151AC72B,...` lines, in Manip settings): the
      nearest listed seed ahead, within "draws ahead at most", shows above the options with how
      many title loops away it is (4505 draws each), and its countdown when a menu wait reaches it.
-3. **When to press A.** Each option shows the level, the menu moves from the cursor (U/D/L/R) and a
-   countdown to its window.
+3. **When to press A.** The best option shows large: the level, the menu moves from the cursor
+   (U/D/L/R) and a countdown to its window, with its seed and rank on a line below and its
+   layout filling the rest of the view.
+   - **Options listed** (Manip settings, default 1) adds a table of the next best options above
+     the layout; click a row to pick it.
+   - **Layouts drawn** (default 1) draws that many layouts side by side: the picked one, then
+     the next best.
+   - Every setting in Manip settings has a tooltip saying what it does.
    - Frame 0 is the "Don't Save" press. It is placed `seconds of delay` (CaveGen's 2.0 s) before
      the last black frame of the fade to the level select.
    - That fade is found in the captured frames, so the countdown is synced to the video, not to
@@ -167,7 +173,15 @@ every method, the time saved per run against average layouts:
 CaveGen's table also had a flaw this build avoids. It paired every level's samples in one fixed
 shuffle, so the levels' draws were not independent.
 
-CaveGen's own 4 GiB file can still be used instead: give its path in Manip settings.
+The tables for the three kinds of run:
+
+| category | judge | what a lower score means |
+|---|---|---|
+| key | key | less time to the key and the exit |
+| cmat | cmat | less work to collect every treasure on the floor |
+| 700k | attk (score attack) | more points: the judge is minus the pokos and Pikmin, plus time |
+
+Only these built-in tables are used; CaveGen's 4 GiB files are no longer read.
 
 ```bash
 p2live-app.exe --build-times p2live/app/data --samples 200000   # the shipped tables

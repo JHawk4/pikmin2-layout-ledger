@@ -119,6 +119,7 @@ pub struct VideoCtl {
     pub start_s: f64,
     pub duration_s: f64,
     pub ended: AtomicBool,
+    pub paused: AtomicBool,
 }
 
 /// A running source: frames arrive on `rx`; dropping it stops the source.
@@ -247,7 +248,7 @@ fn open_video(path: &str, start_s: f64, speed: u32) -> Result<Source, String> {
     cmd.args(["-ss", &format!("{start_s:.3}"), "-i", &input, "-an", "-vf", "scale=in_color_matrix=bt601", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     let mut child = no_window(&mut cmd).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("starting ffmpeg: {e}"))?;
     let mut out = child.stdout.take().unwrap();
-    let ctl = Arc::new(VideoCtl { speed: AtomicU32::new(speed), frames: AtomicU64::new(0), start_s, duration_s, ended: AtomicBool::new(false) });
+    let ctl = Arc::new(VideoCtl { speed: AtomicU32::new(speed), frames: AtomicU64::new(0), start_s, duration_s, ended: AtomicBool::new(false), paused: AtomicBool::new(false) });
     let (tx, rx) = sync_channel(QUEUE);
     let (c, fps) = (ctl.clone(), info.fps.max(1.0));
     let t = std::thread::spawn(move || {
@@ -259,8 +260,13 @@ fn open_video(path: &str, start_s: f64, speed: u32) -> Result<Source, String> {
                 c.ended.store(true, Ordering::SeqCst);
                 break;
             }
+            let mut waited = false;
+            while c.paused.load(Ordering::Relaxed) {
+                waited = true;
+                std::thread::sleep(Duration::from_millis(30));
+            }
             let sp = c.speed.load(Ordering::Relaxed);
-            if sp != cur {
+            if sp != cur || waited {
                 (t0, since, cur) = (Instant::now(), 0, sp);
             }
             if sp > 0 {
