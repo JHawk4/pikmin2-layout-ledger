@@ -124,11 +124,15 @@ These modes are CaveGen's real-time manip (`Manip.java`, `Seed.java`), ported:
 3. **When to press A.** The best option shows large: the level, the menu moves from the cursor
    (U/D/L/R) and a countdown to its window, with its seed and rank on a line below and its
    layout filling the rest of the view.
-   - It stays picked when its window passes. **Playing:** lists every level at its best seed;
-     choose the one you go to and its timing and layout show instead. The choice is kept when
-     the plan is made again (a setting, a level marked played, seed ±1).
-   - **Options listed** (Manip settings, default 1) adds a table of the next best options above
-     the layout; click a row to pick it.
+   - It stays picked when its window passes, and stays shown (as played, waiting for the next
+     roll) through the next results screen until the next plan replaces it.
+   - **key, cmat, 700k:** one level is shown, the one to play. Before the run's first level (no
+     level played and no level enter yet) a table of the best 5 shows, with **Playing:** to say
+     which of them you go to.
+   - **Score attack:** **Playing:** lists every level at its best seed; choose the one you go to
+     and its timing and layout show instead. **Options listed** (Manip settings, default 1) adds
+     a table of the next best options above the layout; click a row to pick it.
+   - The choice is kept when the plan is made again (a setting, a level marked played, seed ±1).
    - **Layouts drawn** (default 1) draws that many layouts side by side: the picked one, then
      the next best.
    - Every setting in Manip settings has a tooltip saying what it does.
@@ -137,12 +141,13 @@ These modes are CaveGen's real-time manip (`Manip.java`, `Seed.java`), ported:
    - That fade is found in the captured frames, so the countdown is synced to the video, not to
      the PC clock as CaveGen's was.
    - Getting the seed before the target means the delay is too high; after it, too low.
-4. **Level enters and played levels.** The floor's title card (the level's name in orange on
-   black, CaveGen's "red" test, plus a dark-picture check) for 10 game frames is a level enter.
-   The level under **Playing:** (the best one unless you chose another) is then marked played,
-   and the cursor moves to it. With no level enter seen, the next results screen marks it. Click
-   the level grid to fix it: a level the runner played without a plan (the run's first) is marked
-   by a click.
+4. **Played levels and level enters.** The runner is taken to play the level the plan shows (the
+   best one, or the one chosen under **Playing:**): at the next results screen it is marked
+   played and the menu cursor moves to it. Nothing on screen is needed for that. Click the level
+   grid to fix it: a level the runner played without a plan (the run's first) is marked by a
+   click. The floor's title card (the level's name in orange on black, CaveGen's "red" test, plus
+   a dark-picture check) for 10 game frames is a level enter: it starts the run's clock and stops
+   title-loop detection.
 5. **Title loops.** Left on the level select, the game goes through the title demo and comes back
    4505 draws later. As in CaveGen, with no level enter, an even number of fades (2 or more) since
    the results screen is a loop. The plan is made again from the menu's state when it faded out
@@ -205,16 +210,16 @@ layout-lens.exe --build-times p2live/app/data --samples 200000   # the shipped t
 ```
 
 **What it does not do:**
-- **Levels:** the played level is the option picked in the list, not read from the screen, and
-  there is no plan before a run's first level (no roll precedes it).
+- **Levels:** the played level is the one the plan showed, not read from the screen, and there
+  is no plan before a run's first level unless a level was played before it (no roll precedes it).
 - **Timing:** the frame tables are CaveGen's, for GameCube at 30 fps. Its per-level "frames from A
   to the level" are its own rough estimates.
 - **Title loops:** detected by CaveGen's fade count, which has not been checked on a video with
   a real title loop. If a floor card is missed (a washed-out capture), the fade into the level
   counts as a loop: the plan is remade and the wrong level can be marked played. Turn "Detect
   title-screen loops" off if that happens, and use **Title loop +1**.
-- **A late plan:** if the level is entered before the plan is ready (a slow PC), no level is
-  marked played; click it in the grid.
+- **An unread roll:** when a results screen cannot be read there is no plan for the level after
+  it, so that level is not marked played; click it in the grid.
 
 ```bash
 p2live challenge video.mp4 --out rolls.json                     # every results screen's roll

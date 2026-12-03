@@ -1164,6 +1164,8 @@ impl App {
                     ui.label(RichText::new(format!("• {b}")).color(ACCENT).size(size));
                 } else if ch.on_results {
                     ui.label(RichText::new(tr!("• results screen: waiting for the score to stop", "• 結果画面：スコアの回転が止まるのを待っています")).color(ACCENT).size(size));
+                } else if ch.stale {
+                    ui.label(RichText::new(tr!("• waiting for the next roll", "• 次のスコアの回転を待っています")).weak().size(size));
                 } else if ch.plan.is_some() && ch.frame0.is_none() {
                     ui.label(RichText::new(tr!("• waiting for the fade to the level select", "• ステージ選択画面への暗転を待っています")).weak().size(size));
                 } else if ch.plan.is_some() {
@@ -1341,7 +1343,7 @@ impl App {
             egui::CollapsingHeader::new(tr!("Seed-picking settings", "シード選びの設定")).id_salt("manippane").default_open(false).show(ui, |ui| {
                 ui.label(RichText::new(tr!("Hover a setting for what it does.", "各設定にカーソルを合わせると説明が出ます。")).weak().size(12.0));
                 let mut rows = manip.options_shown as u32;
-                if labelled(ui, tr!("options listed", "候補の表示数"), egui::Slider::new(&mut rows, 1..=30)).on_hover_text(tr!("Rows in the options table, best first.\n1 shows just the best level and seed; more rows show the alternatives to pick from.", "候補の表の行数です（良い順）。\n1 なら最良のステージとシードだけ、増やすと選べる代替候補も表示します。")).changed() {
+                if !realtime && labelled(ui, tr!("options listed", "候補の表示数"), egui::Slider::new(&mut rows, 1..=30)).on_hover_text(tr!("Rows in the options table, best first.\n1 shows just the best level and seed; more rows show the alternatives to pick from.", "候補の表の行数です（良い順）。\n1 なら最良のステージとシードだけ、増やすと選べる代替候補も表示します。")).changed() {
                     manip.options_shown = rows as usize;
                 }
                 let mut pics = manip.layouts_shown as u32;
@@ -1431,7 +1433,7 @@ impl App {
             if let Some(at) = self.replan_at {
                 if Instant::now() >= at {
                     self.replan_at = None;
-                    if let Some(p) = &ch.plan {
+                    if let Some(p) = ch.plan.as_ref().filter(|_| !ch.stale) {
                         let repaint: Arc<dyn Fn() + Send + Sync> = {
                             let ctx = ui.ctx().clone();
                             Arc::new(move || ctx.request_repaint())
@@ -1475,7 +1477,7 @@ impl App {
                     if r.found_by_anchor {
                         ui.label(RichText::new(trf!("found near the anchor (+{})", "確定シードの近くで特定 (+{})", r.from_anchor.unwrap_or(0))).weak());
                     }
-                    if let Some(p) = &ch.plan {
+                    if let Some(p) = ch.plan.as_ref().filter(|_| !ch.stale) {
                         // the game took one random number more or fewer than expected: every
                         // seed of the plan moves with it
                         let mut step = 0i64;
@@ -1551,10 +1553,13 @@ impl App {
                 );
                 return;
             }
+            // the full-game modes (key, cmat, 700k): the one level to play, or 5 to choose from
+            // before the first level; score attack: as many as the settings say
+            let rows = if realtime { if ch.run.played.is_empty() && ch.run_start.is_none() { 5 } else { 1 } } else { ch.settings.options_shown }.clamp(1, plan.options.len());
             let sel = ch.selected.min(plan.options.len() - 1);
             let fps = status.fps.max(1.0);
             // game frames since frame 0 ("Don't Save"); None until the fade to the level select
-            let elapsed = ch.frame0.map(|f0| (status.idx.saturating_sub(f0)) as f64 / fps * 30.0);
+            let elapsed = ch.frame0.filter(|_| !ch.stale).map(|f0| (status.idx.saturating_sub(f0)) as f64 / fps * 30.0);
             let countdown = |o: &crate::manip::Option_| -> (Option<f64>, Option<f64>) {
                 match elapsed {
                     None => (None, None),
@@ -1566,7 +1571,15 @@ impl App {
                 }
             };
             let mut pick = None;
-            // the level being played: the best option unless the runner says otherwise
+            // the level being played: the best option unless the runner says otherwise (it is
+            // taken as played at the next results screen)
+            let pickable = if realtime { rows } else { plan.options.len() };
+            let levels = {
+                let mut v: Vec<usize> = plan.options[..pickable].iter().map(|o| o.level).collect();
+                v.dedup();
+                v.len()
+            };
+            if !ch.stale && levels > 1 {
             ui.horizontal(|ui| {
                 ui.label(tr!("Playing:", "プレイ中:"));
                 let name = |i: usize| {
@@ -1579,7 +1592,7 @@ impl App {
                     .show_ui(ui, |ui| {
                         // each level once, at its best option, best first
                         let mut seen = Vec::new();
-                        for i in 0..plan.options.len() {
+                        for i in 0..pickable {
                             let l = plan.options[i].level;
                             if seen.contains(&l) {
                                 continue;
@@ -1599,10 +1612,12 @@ impl App {
                     pick = Some(0);
                 }
             });
+            }
             {
                 let o = &plan.options[sel];
                 let (t, w) = countdown(o);
                 let big = match (t, w) {
+                    _ if ch.stale => trf!("CH{} {}: played  ·  waiting for the next roll", "CH{} {}：プレイ済み  ·  次のスコアの回転を待っています", o.level, crate::chengine::level_name(o.level)),
                     (None, _) => trf!("CH{} {}: {}  ·  the countdown starts at the level select", "CH{} {}：{}  ·  カウントダウンはステージ選択画面から始まります", o.level, crate::chengine::level_name(o.level), moves(&o.scroll)),
                     (Some(t), _) if t > 0.0 => trf!("CH{} {}: {}, press A in {t:.1} s", "CH{} {}：{}、あと {t:.1} 秒で A", o.level, crate::chengine::level_name(o.level), moves(&o.scroll)),
                     (Some(_), Some(w)) if w > 0.0 => trf!("CH{}: PRESS A NOW  ({w:.1} s left)", "CH{}：今すぐ A！（残り {w:.1} 秒）", o.level),
@@ -1618,8 +1633,7 @@ impl App {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
             }
-            let rows = ch.settings.options_shown.clamp(1, plan.options.len());
-            let pics = ch.settings.layouts_shown.clamp(1, 4).min(plan.options.len());
+            let pics = ch.settings.layouts_shown.clamp(1, 4).min(if realtime { rows } else { plan.options.len() });
             {
                 // the picked option's numbers, in words
                 let o = &plan.options[sel];
@@ -1762,7 +1776,7 @@ impl App {
             }
             ui.separator();
             if ui
-                .add_enabled(ch.plan.is_some(), egui::Button::new(tr!("Title screen played (+1)", "タイトル画面を経由 (+1)")))
+                .add_enabled(ch.plan.is_some() && !ch.stale, egui::Button::new(tr!("Title screen played (+1)", "タイトル画面を経由 (+1)")))
                 .on_hover_text(tr!("The game ran its title demo and came back (4505 random numbers later): pick again from there. The countdown restarts at the next fade.", "ゲームがタイトルデモを流して戻ってきました（乱数 4505 個分）。そこから候補を作り直します。カウントダウンは次の暗転からやり直しです。"))
                 .on_disabled_hover_text(tr!("Needs a results screen read first", "先に結果画面を読み取る必要があります"))
                 .clicked()

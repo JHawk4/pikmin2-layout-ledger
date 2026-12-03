@@ -10,8 +10,9 @@
 //!
 //! After that, as in CaveGen's Manip:
 //! - **Level enter:** the floor's title card (dark, with the floor text, on a red band) for
-//!   10 game frames. The picked option's level is then played, and the run's timer starts on
-//!   the run's first one (for the splits' delta).
+//!   10 game frames. The run's timer starts on the run's first one (for the splits' delta).
+//! - **Levels played:** the level the plan shows is taken as played at the next results screen
+//!   (the runner follows the plan); the plan stays shown until the next roll's plan replaces it.
 //! - **Title loops:** idling on the level select runs the title demo and comes back 4505 draws
 //!   later. With no level enter, an even number (2+) of fades means a loop: the plan is made
 //!   again from the menu's state then + 4505, timed from the next fade.
@@ -84,6 +85,9 @@ pub struct ChState {
     pub selected: usize,
     /// the runner chose `selected` themself
     pub chosen: bool,
+    /// the plan is the last roll's (its level is taken as played): it stays shown until the
+    /// next roll's plan replaces it
+    pub stale: bool,
     pub on_results: bool,
     pub screens: usize,
     /// a state the user marked as known: the next roll is searched near it
@@ -128,6 +132,7 @@ impl ChState {
             frame0: None,
             selected: 0,
             chosen: false,
+            stale: false,
             on_results: false,
             screens: 0,
             anchor: None,
@@ -195,6 +200,7 @@ pub fn spawn_plan(st: &Arc<Mutex<ChState>>, end: u64, title_loops: usize, repain
                     let keep = s.plan.as_ref().and_then(|o| o.options.get(s.selected)).map(|o| o.level).filter(|_| s.chosen);
                     s.selected = keep.and_then(|l| p.options.iter().position(|o| o.level == l)).unwrap_or(0);
                     s.plan = Some(p);
+                    s.stale = false;
                     s.error = None;
                 }
                 Err(e) => s.error = Some(e),
@@ -443,19 +449,13 @@ impl ChPipe {
             let mut s = st.lock().unwrap();
             s.screens += 1;
             s.fps = fps;
-            // a results screen after a plan whose menu timing started, with no level enter
-            // seen: the picked level was played
-            if !s.entered {
-                if let (Some(p), Some(_)) = (&s.plan, s.frame0) {
-                    if let Some(o) = p.options.get(s.selected) {
-                        let l = o.level;
-                        mark_played(&mut s, l);
-                    }
-                }
+            // the level the plan showed was played (the runner follows the plan; level enters are
+            // not used for this). The plan stays shown, marked as the last roll's, until the next
+            // roll's plan comes.
+            if let Some(l) = s.plan.as_ref().filter(|_| !s.stale).and_then(|p| p.options.get(s.selected.min(p.options.len().saturating_sub(1)))).map(|o| o.level) {
+                mark_played(&mut s, l);
             }
-            // that plan was for the last roll: a level enter before the new plan must not use it
-            s.plan = None;
-            s.selected = 0;
+            s.stale = s.plan.is_some();
             s.chosen = false;
             s.frame0 = None;
             s.fades = 0;
@@ -584,14 +584,8 @@ impl ChPipe {
             if s.run_start.is_none() {
                 s.run_start = Some(idx.saturating_sub(ENTER_FRAMES * mult));
             }
-            // the option the runner picked was entered (the plan's timing must have started)
-            let mut level = None;
-            if !s.entered && s.frame0.is_some() {
-                if let Some(l) = s.plan.as_ref().and_then(|p| p.options.get(s.selected)).map(|o| o.level) {
-                    mark_played(&mut s, l);
-                    level = Some(l);
-                }
-            }
+            // the level the plan shows (it is marked played at the next results screen)
+            let level = s.plan.as_ref().filter(|_| !s.stale).and_then(|p| p.options.get(s.selected)).map(|o| o.level);
             s.entered = true;
             s.last_enter = Some((level, idx));
             if dbg {
@@ -605,7 +599,7 @@ impl ChPipe {
         // the timer running)
         if let Some(e) = self.fade_end {
             let mut s = st.lock().unwrap();
-            let due = s.settings.detect_title_loops && !black && !s.entered && s.fades >= 2 && s.fades % 2 == 0 && s.frame0.is_some() && idx.saturating_sub(e) as f64 > fps;
+            let due = s.settings.detect_title_loops && !black && !s.stale && !s.entered && s.fades >= 2 && s.fades % 2 == 0 && s.frame0.is_some() && idx.saturating_sub(e) as f64 > fps;
             if due {
                 // the level select's state when it faded out (CaveGen's tracker stops there too)
                 let menu = s.menu_state(self.fade_start.unwrap_or(e)).map(|m| m.0);
