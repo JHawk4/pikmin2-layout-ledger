@@ -99,14 +99,46 @@ pub trait Frames {
     fn count(&self) -> usize;
 }
 
+/// Side of the blocks the frame difference averages over.
+const DIFF_BLOCK: usize = 4;
+/// Block differences up to this (0-255 levels) are capture noise, not change.
+const DIFF_NOISE: i32 = 6;
+
+/// How much two frames differ, per pixel: the summed change of 4x4 block averages, leaving out
+/// changes small enough to be noise. A repeated frame of a noisy capture (an analog capture card,
+/// a compressed or upscaled feed) then counts as a repeat; a clean repeat is 0 either way.
 fn mean_abs_diff(a: &Gray, b: &Gray) -> f64 {
+    let (bw, bh) = (a.w / DIFF_BLOCK, a.h / DIFF_BLOCK);
+    if bw == 0 || bh == 0 {
+        let mut s: u64 = 0;
+        for y in 0..a.h {
+            for (p, q) in a.row(y).iter().zip(b.row(y).iter()) {
+                s += (*p as i32 - *q as i32).unsigned_abs() as u64;
+            }
+        }
+        return s as f64 / (a.w * a.h).max(1) as f64;
+    }
+    let n = (DIFF_BLOCK * DIFF_BLOCK) as i32;
     let mut s: u64 = 0;
-    for y in 0..a.h {
-        for (p, q) in a.row(y).iter().zip(b.row(y).iter()) {
-            s += (*p as i32 - *q as i32).unsigned_abs() as u64;
+    let (mut sa, mut sb) = (vec![0i32; bw], vec![0i32; bw]);
+    for by in 0..bh {
+        sa.iter_mut().for_each(|v| *v = 0);
+        sb.iter_mut().for_each(|v| *v = 0);
+        for y in by * DIFF_BLOCK..(by + 1) * DIFF_BLOCK {
+            let (ra, rb) = (a.row(y), b.row(y));
+            for x in 0..bw * DIFF_BLOCK {
+                sa[x / DIFF_BLOCK] += ra[x] as i32;
+                sb[x / DIFF_BLOCK] += rb[x] as i32;
+            }
+        }
+        for (p, q) in sa.iter().zip(&sb) {
+            let d = ((p - q) / n).abs();
+            if d > DIFF_NOISE {
+                s += d as u64;
+            }
         }
     }
-    s as f64 / (a.w * a.h).max(1) as f64
+    s as f64 / (bw * bh) as f64
 }
 
 /// analyze.game_times: drop repeated frames and give each kept one its game-frame time.

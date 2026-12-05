@@ -10,8 +10,10 @@ p2live/app/target/release/layout-lens.exe            # the window
 ```
 
 **As a standalone app:** `layout-lens.exe` is one file. CaveGen3's data for the game is built
-into it and unpacked into the temp folder on first run, so it can be copied anywhere and
-double-clicked. Settings are saved next to it (`layout-lens-settings.json`), or in the user's
+into it and unpacked into the temp folder on first run, and the letter and digit images the
+detector matches (`p2live/data/letters`, `p2live/data/digits`) are built in too, so it can be
+copied anywhere and double-clicked. (`P2LIVE_LETTERS` / `P2LIVE_DIGITS` can point at other
+image folders for testing.) Settings are saved next to it (`layout-lens-settings.json`), or in the user's
 settings folder when that place is not writable. Video files need ffmpeg on PATH, and links
 need yt-dlp.
 

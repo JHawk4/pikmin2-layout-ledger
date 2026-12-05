@@ -6,6 +6,7 @@ pub mod analyze;
 pub mod calibrate;
 pub mod challenge;
 pub mod digits;
+mod embedded;
 pub mod fit;
 pub mod img;
 pub mod lattice;

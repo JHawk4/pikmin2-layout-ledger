@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use crate::img::{prep, resize_area, Gray, Img};
-use crate::templates::{digits_dir, read_gray_png};
+use crate::templates::{decode_gray_png, digits_override};
 
 const SIZE: (usize, usize) = (24, 32);
 const MIN_SCORE: f64 = 0.6;
@@ -22,18 +22,21 @@ fn references() -> &'static BTreeMap<u32, Vec<Vec<f64>>> {
     static R: OnceLock<BTreeMap<u32, Vec<Vec<f64>>>> = OnceLock::new();
     R.get_or_init(|| {
         let mut refs: BTreeMap<u32, Vec<Vec<f64>>> = BTreeMap::new();
-        let mut paths: Vec<_> = std::fs::read_dir(digits_dir()).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
-        paths.sort();
-        for p in paths {
-            if p.extension().and_then(|e| e.to_str()) != Some("png") {
-                continue;
-            }
-            let stem = p.file_stem().unwrap().to_string_lossy().to_string();
+        // built in; P2LIVE_DIGITS can point at a folder of others
+        let mut files: Vec<(String, Vec<u8>)> = match digits_override() {
+            Some(dir) => std::fs::read_dir(dir)
+                .map(|d| d.filter_map(|e| e.ok()).filter_map(|e| Some((e.file_name().to_string_lossy().to_string(), std::fs::read(e.path()).ok()?))).collect())
+                .unwrap_or_default(),
+            None => crate::embedded::DIGITS.iter().map(|(n, b)| (n.to_string(), b.to_vec())).collect(),
+        };
+        files.sort();
+        for (name, bytes) in files {
+            let Some(stem) = name.strip_suffix(".png") else { continue };
             let Ok(value) = stem.split('_').next().unwrap_or("").parse::<u32>() else { continue };
             if value > 9 {
                 continue;
             }
-            if let Some(mut img) = read_gray_png(&p) {
+            if let Some(mut img) = decode_gray_png(&bytes) {
                 for x in img.d.iter_mut() {
                     *x /= 255.0;
                 }

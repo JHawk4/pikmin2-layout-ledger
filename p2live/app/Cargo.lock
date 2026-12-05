@@ -2965,7 +2965,7 @@ dependencies = [
 
 [[package]]
 name = "p2live-app"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "cavegen3",
  "cavegen3-cli",

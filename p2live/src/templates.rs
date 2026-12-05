@@ -10,24 +10,24 @@ use crate::rng;
 pub const SPACE_MULT: f64 = 1.34;
 pub const APOSTROPHE_MULT: f64 = 0.6875;
 
-pub fn letters_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("P2LIVE_LETTERS") {
-        return PathBuf::from(p);
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/CaveGen/files/templates/letters")
+/// A folder of glyph images to use instead of the built-in ones (P2LIVE_LETTERS).
+pub fn letters_override() -> Option<PathBuf> {
+    std::env::var_os("P2LIVE_LETTERS").map(PathBuf::from)
 }
 
-pub fn digits_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("P2LIVE_DIGITS") {
-        return PathBuf::from(p);
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../p2seeds/src/p2seeds/data/digits")
+/// A folder of digit images to use instead of the built-in ones (P2LIVE_DIGITS).
+pub fn digits_override() -> Option<PathBuf> {
+    std::env::var_os("P2LIVE_DIGITS").map(PathBuf::from)
 }
 
 /// cv2.imread(path, IMREAD_GRAYSCALE) as 0-255 floats.
 pub fn read_gray_png(path: &Path) -> Option<Img> {
-    let f = std::fs::File::open(path).ok()?;
-    let mut dec = png::Decoder::new(f);
+    decode_gray_png(&std::fs::read(path).ok()?)
+}
+
+/// A PNG's bytes as 0-255 gray floats (as cv2 reads it).
+pub fn decode_gray_png(bytes: &[u8]) -> Option<Img> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()];
@@ -66,8 +66,11 @@ pub fn glyph(ch: char) -> Arc<Img> {
     } else {
         ch.to_string()
     };
-    let path = letters_dir().join(format!("{name}.png"));
-    let raw = read_gray_png(&path).unwrap_or_else(|| panic!("no glyph template for {ch:?} at {}", path.display()));
+    // the images are built into the program; P2LIVE_LETTERS can point at a folder of others
+    let raw = letters_override()
+        .and_then(|d| read_gray_png(&d.join(format!("{name}.png"))))
+        .or_else(|| crate::embedded::GLYPHS.iter().find(|(c, _)| *c == ch).and_then(|(_, b)| decode_gray_png(b)))
+        .unwrap_or_else(|| panic!("no glyph image for {ch:?}: only the cave names' letters are built in"));
     let g = Arc::new(prep_f(&raw));
     glyph_cache().write().unwrap().insert(ch, g.clone());
     g
@@ -176,4 +179,19 @@ pub fn layout_seed(letter_seed: u64, num_chars: usize) -> u64 {
 /// layout_seed for either generator (all 64 bits on Switch).
 pub fn layout_seed_gen(g: rng::Gen, letter_seed: u64, num_chars: usize) -> u64 {
     g.next(letter_seed, num_chars as i64) & g.seed_mask()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_cave_letter_is_built_in() {
+        for c in caves() {
+            for ch in c.name.chars().filter(|&ch| has_glyph(ch)) {
+                assert!(crate::embedded::GLYPHS.iter().any(|(g, b)| *g == ch && decode_gray_png(b).is_some()), "{ch:?} of {}", c.name);
+            }
+        }
+        assert!(!crate::embedded::DIGITS.is_empty());
+    }
 }
